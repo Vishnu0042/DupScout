@@ -1,6 +1,18 @@
 ﻿# Test report and known limits
 
-Run: `dotnet test DupScout.sln -c Release`. **Version 2.0.0, last full Release run (2026-12-06, clean rebuild): 350 tests: 349 passed, 1 skipped, 0 failed**
+Run: `dotnet test DupScout.sln -c Release`.
+
+**5.3.0 (commit `b940a10`): 1,123 passed, 0 failed, 46 skipped.** Skipped tests need things a checkout does not have: downloaded AI
+models, sample photo sets, old test databases, or an environment variable that opts in. With the models supplied
+(`DUPSCOUT_TESTDATA` pointing at a folder with `models\<id>\`), 12 of the 46 ran and passed; the other 34 were not run for this release.
+Installer and portable package checks are listed in the
+[5.3.0 release notes](https://github.com/Vishnu0042/DupScout/releases/tag/v5.3.0).
+
+## Earlier report (version 2.0.0, historical)
+
+Everything below describes 2.0.0 and has not been re-counted since.
+
+**Version 2.0.0, last full Release run (2026-12-06, clean rebuild): 350 tests: 349 passed, 1 skipped, 0 failed**
 (about 3 minutes). New since 1.0.0 in the final validation: `PlatformRobustnessTests` (data-folder resolution incl. portable mode, first launch, v1->v2 migration, no-ffmpeg reference search, deny-ACL folder), a "search never modifies anything" test, and the harness memory-guard test. Per-area counts, the failures found and fixed on the way, the safety audit and the installer/portable checks are in
 the version reports in [history](history/); measured detection accuracy is in [ACCURACY.md](ACCURACY.md), speed in
 [BENCHMARKS.md](BENCHMARKS.md), network behaviour in [OFFLINE_VALIDATION.md](OFFLINE_VALIDATION.md). The area table below is the Phase-1 breakdown
