@@ -1,0 +1,281 @@
+<UserControl x:Class="DupScout.App.Pages.DashboardPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="clr-namespace:DupScout.App.Controls"
+             Focusable="False" AllowDrop="True" DragEnter="Page_DragEnter" DragLeave="Page_DragLeave" PreviewDrop="Page_PreviewDrop">
+    <Grid>
+        <ScrollViewer Style="{StaticResource PageScroll}">
+            <StackPanel MaxWidth="1100" Margin="32,24,32,32" HorizontalAlignment="Stretch">
+
+                <!-- running scan -->
+                <Border Style="{StaticResource Card}" Margin="0,0,0,16" Visibility="{Binding ScanRunning, Converter={StaticResource BoolToVis}}" BorderBrush="{DynamicResource AccentFillColorDefaultBrush}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <ctl:Spinner Width="18" Height="18" />
+                                <TextBlock Text="{Binding RunTitle}" Style="{StaticResource SubtitleText}" Margin="10,0,0,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding RunPercent}" Style="{StaticResource SubtitleText}" Margin="10,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                            </StackPanel>
+                            <TextBlock Text="{Binding RunDetail}" Style="{StaticResource Caption}" Margin="28,2,0,10" />
+                            <ProgressBar Style="{StaticResource BarProgress}" Height="6" Minimum="0" Maximum="100" Value="{Binding RunValue}" IsIndeterminate="{Binding RunIndeterminate}"
+                                         AutomationProperties.Name="Overall scan progress" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Style="{StaticResource SecondaryButton}" Content="View progress" Margin="24,0,0,0" VerticalAlignment="Center" Click="ViewProgress_Click" />
+                    </Grid>
+                </Border>
+
+                <!-- hero -->
+                <Border Style="{StaticResource Card}" Padding="0" CornerRadius="12" x:Name="Hero" SnapsToDevicePixels="True" ClipToBounds="True">
+                    <Grid>
+                        <Border CornerRadius="12" Opacity="0.09" IsHitTestVisible="False" Background="{DynamicResource AccentFillColorDefaultBrush}" />
+                        <Grid Margin="32,28">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" MaxWidth="560" HorizontalAlignment="Left">
+                                <TextBlock Style="{StaticResource Eyebrow}" Text="DUPSCOUT" />
+                                <TextBlock Text="Free up space, safely" FontSize="30" FontWeight="SemiBold" Margin="0,4,0,0" AutomationProperties.HeadingLevel="Level1"
+                                           Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Style="{StaticResource BodySecondary}" Margin="0,8,0,0"
+                                           Text="Find exact copies, edited photos and look-alike files. DupScout only reads your files and never deletes anything on its own." />
+                                <StackPanel Orientation="Horizontal" Margin="0,22,0,0">
+                                    <Button Style="{StaticResource PrimaryButton}" Click="NewScan_Click" Padding="22,9" FontSize="15" AutomationProperties.Name="Find duplicates. Start a new scan.">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="&#xE721;" Style="{StaticResource IconText}" Margin="0,0,10,0" Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+                                            <TextBlock Text="Find duplicates" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Style="{StaticResource SecondaryButton}" Margin="10,0,0,0" Padding="18,9" Click="OpenLast_Click" IsEnabled="{Binding CanOpenLast}"
+                                            Visibility="{Binding HasScan, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Review the last results">
+                                        <TextBlock Text="Review last results" />
+                                    </Button>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+                                    <TextBlock Text="&#xE8B7;" Style="{StaticResource IconText}" FontSize="14" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,8,0" />
+                                    <TextBlock Text="Tip: drag a folder from Explorer onto this window to start a scan of it." Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </StackPanel>
+
+                            <!-- last scan summary -->
+                            <Border Grid.Column="1" Style="{StaticResource Card}" Padding="24,20" Margin="32,0,0,0" MinWidth="250" MaxWidth="330" VerticalAlignment="Center"
+                                    Visibility="{Binding HasScan, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Last scan summary">
+                                <StackPanel>
+                                    <TextBlock Text="You could free up" Style="{StaticResource Caption}" />
+                                    <TextBlock Text="{Binding ReclaimText}" FontSize="38" FontWeight="SemiBold" Margin="0,2,0,0" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                    <TextBlock Style="{StaticResource BodySecondary}" Margin="0,2,0,0" FontSize="13">
+                                        <Run Text="{Binding ExactText, Mode=OneWay}" /><Run Text=" exact and " /><Run Text="{Binding SimilarText, Mode=OneWay}" /><Run Text=" similar groups" />
+                                    </TextBlock>
+                                    <Border Style="{StaticResource Divider}" Margin="0,14,0,12" />
+                                    <TextBlock Text="{Binding LastScanWhen, StringFormat=Last scan: {0}}" Style="{StaticResource Caption}" />
+                                    <TextBlock Text="{Binding LastScanRoots}" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Margin="0,2,0,0" />
+                                    <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0">
+                                        <Run Text="{Binding FilesText, Mode=OneWay}" /><Run Text=" files, " /><Run Text="{Binding BytesText, Mode=OneWay}" />
+                                    </TextBlock>
+                                </StackPanel>
+                            </Border>
+                            <!-- first run: reassurance -->
+                            <StackPanel Grid.Column="1" Margin="32,0,0,0" VerticalAlignment="Center" Visibility="{Binding HasScan, Converter={StaticResource InverseBoolToVis}}">
+                                <Grid Width="96" Height="96">
+                                    <Ellipse Fill="{DynamicResource AccentFillColorDefaultBrush}" Opacity="0.14" />
+                                    <TextBlock Text="&#xE8B7;" Style="{StaticResource IconText}" FontSize="40" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                </Grid>
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <!-- first-run trust row -->
+                <UniformGrid Columns="3" Margin="-6,12,-6,0" Visibility="{Binding HasScan, Converter={StaticResource InverseBoolToVis}}">
+                    <Border Style="{StaticResource Card}" Margin="6" Padding="16,14">
+                        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                            <TextBlock Text="&#xE72E;" Style="{StaticResource IconText}" FontSize="20" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Margin="0,0,12,0" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="Stays on this PC" Style="{StaticResource BodyStrong}" />
+                                <TextBlock Text="Works offline. No accounts, no cloud." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Card}" Margin="6" Padding="16,14">
+                        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                            <TextBlock Text="&#xE73E;" Style="{StaticResource IconText}" FontSize="20" Foreground="{DynamicResource SystemFillColorSuccessBrush}" Margin="0,0,12,0" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="Nothing deleted for you" Style="{StaticResource BodyStrong}" />
+                                <TextBlock Text="You choose what to move. Scanning only reads." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Card}" Margin="6" Padding="16,14">
+                        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                            <TextBlock Text="&#xE777;" Style="{StaticResource IconText}" FontSize="20" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Margin="0,0,12,0" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="Everything can be restored" Style="{StaticResource BodyStrong}" />
+                                <TextBlock Text="Moved files wait in a review folder." Style="{StaticResource Caption}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </UniformGrid>
+
+                <!-- what was found -->
+                <StackPanel Visibility="{Binding HasScan, Converter={StaticResource BoolToVis}}">
+                    <ctl:SectionHeader Title="What was found" Description="Open a category to review it. Nothing is changed until you choose.">
+                        <ctl:SectionHeader.Actions>
+                            <Button Style="{StaticResource SubtleButton}" Click="AllResults_Click" AutomationProperties.Name="Open all results">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="All results" Margin="0,0,6,0" />
+                                    <TextBlock Text="&#xE76C;" Style="{StaticResource IconText}" FontSize="11" />
+                                </StackPanel>
+                            </Button>
+                        </ctl:SectionHeader.Actions>
+                    </ctl:SectionHeader>
+                    <UniformGrid Columns="3" Margin="-6,0" Visibility="{Binding ShowTileSkeleton, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Loading results">
+                        <ctl:Skeleton Height="108" Margin="6" /><ctl:Skeleton Height="108" Margin="6" /><ctl:Skeleton Height="108" Margin="6" />
+                    </UniformGrid>
+                    <ItemsControl ItemsSource="{Binding Tiles}" IsTabStop="False" Margin="-6,0">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Button Style="{StaticResource TileButton}" Margin="6" Padding="16,14" Tag="{Binding Key}" Click="Tile_Click" HorizontalContentAlignment="Stretch"
+                                        AutomationProperties.Name="{Binding AutomationName}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Title}" Style="{StaticResource BodyStrong}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding CountText}" FontSize="28" FontWeight="SemiBold" Margin="0,6,0,0" />
+                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" Margin="0,2,0,0" />
+                                        </StackPanel>
+                                        <Grid Grid.Column="1" Width="40" Height="40" VerticalAlignment="Top">
+                                            <Ellipse Fill="{DynamicResource AccentFillColorDefaultBrush}" Opacity="0.12" />
+                                            <TextBlock Text="{Binding Glyph}" Style="{StaticResource IconText}" FontSize="18" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                        </Grid>
+                                    </Grid>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+
+                <!-- recent scans + AI -->
+                <Grid Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="3*" />
+                        <ColumnDefinition Width="2*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource Card}" Margin="0,0,6,0" Padding="20,16">
+                        <StackPanel>
+                            <Grid>
+                                <TextBlock Text="Recent scans" Style="{StaticResource SubtitleText}" VerticalAlignment="Center" />
+                                <Button Style="{StaticResource LinkButton}" Content="See all" HorizontalAlignment="Right" Click="History_Click" AutomationProperties.Name="Open scan history" />
+                            </Grid>
+                            <ctl:EmptyState Glyph="&#xE81C;" Title="No scans yet" Hint="Scans you run are listed here, newest first." Visibility="{Binding HasRecent, Converter={StaticResource InverseBoolToVis}}" />
+                            <ItemsControl ItemsSource="{Binding Recent}" Margin="0,8,0,0" IsTabStop="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Style="{StaticResource SubtleButton}" Tag="{Binding Id}" Click="Recent_Click" IsEnabled="{Binding CanOpen}" HorizontalContentAlignment="Stretch"
+                                                Padding="8,8" Margin="-8,0" AutomationProperties.Name="{Binding Automation}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <StackPanel HorizontalAlignment="Left">
+                                                    <TextBlock Text="{Binding Roots}" FontSize="14" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Style="{StaticResource Caption}" TextWrapping="NoWrap">
+                                                        <Run Text="{Binding When, Mode=OneWay}" /><Run Text="  -  " /><Run Text="{Binding Outcome, Mode=OneWay}" /><Run Text="  -  " /><Run Text="{Binding Summary, Mode=OneWay}" />
+                                                    </TextBlock>
+                                                </StackPanel>
+                                                <TextBlock Grid.Column="1" Text="{Binding Reclaim}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Column="1" Style="{StaticResource Card}" Margin="6,0,0,0" Padding="20,16">
+                        <StackPanel>
+                            <TextBlock Text="AI and hardware" Style="{StaticResource SubtitleText}" />
+                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                <ctl:Badge Glyph="&#xE950;">
+                                    <ctl:Badge.Style>
+                                        <Style TargetType="ctl:Badge" BasedOn="{StaticResource {x:Type ctl:Badge}}">
+                                            <Style.Triggers><DataTrigger Binding="{Binding AiOn}" Value="True"><Setter Property="Kind" Value="Success" /></DataTrigger></Style.Triggers>
+                                        </Style>
+                                    </ctl:Badge.Style>
+                                    <TextBlock Text="{Binding AiHeadline}" />
+                                </ctl:Badge>
+                            </StackPanel>
+                            <TextBlock Text="{Binding AiDetail}" Style="{StaticResource Caption}" Margin="0,8,0,0" />
+                            <TextBlock Text="{Binding AiDevice}" Style="{StaticResource BodyStrong}" Margin="0,12,0,0" FontSize="13" />
+                            <TextBlock Text="{Binding HwLine}" Style="{StaticResource Caption}" Margin="0,2,0,0" />
+                            <Button Style="{StaticResource SecondaryButton}" Content="Manage AI models" Margin="0,14,0,0" HorizontalAlignment="Left" Click="Models_Click" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- storage + schedule -->
+                <Grid Margin="0,12,0,0" Visibility="{Binding HasScan, Converter={StaticResource BoolToVis}}">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="3*" /><ColumnDefinition Width="2*" /></Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource Card}" Margin="0,0,6,0" Padding="20,16">
+                        <StackPanel>
+                            <TextBlock Text="What is taking up space" Style="{StaticResource SubtitleText}" />
+                            <TextBlock Text="Share of the scanned storage, by type of file." Style="{StaticResource Caption}" Margin="0,2,0,12" />
+                            <Border x:Name="StackedBarHost" Height="12" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource DividerStrokeColorDefaultBrush}"
+                                    AutomationProperties.Name="Stacked bar of storage by file type">
+                                <Grid x:Name="StackedBar" />
+                            </Border>
+                            <ItemsControl ItemsSource="{Binding Categories}" Margin="0,12,0,0" IsTabStop="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,4" AutomationProperties.Name="{Binding Automation}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="90" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="44" />
+                                            </Grid.ColumnDefinitions>
+                                            <Ellipse Width="10" Height="10" Fill="{Binding Color}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Name}" VerticalAlignment="Center" FontSize="14" />
+                                            <Grid Grid.Column="2" Height="8" Margin="0,0,14,0" VerticalAlignment="Center">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="{Binding FillLen}" />
+                                                    <ColumnDefinition Width="{Binding RestLen}" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.ColumnSpan="2" CornerRadius="4" Background="{DynamicResource DividerStrokeColorDefaultBrush}" />
+                                                <Border CornerRadius="4" Background="{Binding Color}" />
+                                            </Grid>
+                                            <TextBlock Grid.Column="3" VerticalAlignment="Center" Style="{StaticResource Caption}" TextAlignment="Right" TextWrapping="NoWrap">
+                                                <Run Text="{Binding BytesText, Mode=OneWay}" /><Run Text="  -  " /><Run Text="{Binding FilesText, Mode=OneWay}" />
+                                            </TextBlock>
+                                            <TextBlock Grid.Column="4" Text="{Binding ShareText}" VerticalAlignment="Center" TextAlignment="Right" FontWeight="SemiBold" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Column="1" Style="{StaticResource Card}" Margin="6,0,0,0" Padding="20,16">
+                        <StackPanel>
+                            <TextBlock Text="Scheduled scans" Style="{StaticResource SubtitleText}" />
+                            <TextBlock Text="{Binding ScheduleSummary}" Style="{StaticResource BodySecondary}" Margin="0,8,0,0" FontSize="13" />
+                            <Button Style="{StaticResource SecondaryButton}" Content="Manage schedules" Margin="0,14,0,0" HorizontalAlignment="Left" Click="ManageSchedules_Click" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- drop feedback -->
+        <Border x:Name="DropOverlay" Visibility="Collapsed" Margin="16" CornerRadius="12" BorderThickness="2" IsHitTestVisible="False"
+                BorderBrush="{DynamicResource AccentFillColorDefaultBrush}" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" Opacity="0.94">
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                <TextBlock Text="&#xE8B7;" Style="{StaticResource IconText}" FontSize="40" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                <TextBlock Text="Drop a folder to scan it" Style="{StaticResource TitleText}" Margin="0,12,0,0" HorizontalAlignment="Center" />
+                <TextBlock Text="You can review what is selected before the scan starts." Style="{StaticResource BodySecondary}" HorizontalAlignment="Center" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

@@ -1,0 +1,419 @@
+<UserControl x:Class="DupScout.App.Pages.NewScanPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="clr-namespace:DupScout.App.Controls"
+             Focusable="False" AllowDrop="True" DragEnter="Page_DragEnter" DragLeave="Page_DragLeave" DragOver="Page_DragOver" Drop="Page_Drop">
+    <UserControl.Resources>
+        <!-- step number bubble -->
+        <Style x:Key="StepNumber" TargetType="Border">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Margin" Value="0,0,14,0" />
+        </Style>
+        <Style x:Key="QuickPickButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+            <Setter Property="Margin" Value="0,0,8,8" />
+            <Setter Property="Padding" Value="12,6" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsAdded}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource SystemFillColorAttentionBackgroundBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="InnerSection" TargetType="Expander">
+            <Setter Property="Margin" Value="0,8,0,0" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ScrollViewer Style="{StaticResource PageScroll}">
+            <StackPanel MaxWidth="980" Margin="32,24,32,24">
+                <ctl:PageHeader Title="Find duplicates" Description="Choose where to look and what to find. DupScout only reads your files. It never changes, renames or removes them." />
+
+                <!-- STEP 1: WHERE -->
+                <Border Style="{StaticResource Card}" Padding="24,20">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource StepNumber}"><TextBlock Text="1" FontWeight="SemiBold" Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="Where should we look?" Style="{StaticResource SubtitleText}" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,12" Text="Pick a common folder, or choose your own. You can also drag folders from Explorer onto this page." />
+
+                            <ItemsControl ItemsSource="{Binding QuickPicks}" IsTabStop="False" AutomationProperties.Name="Common folders">
+                                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Style="{StaticResource QuickPickButton}" Click="QuickPick_Click" ToolTip="{Binding Path}" AutomationProperties.Name="{Binding Automation}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Glyph}" Style="{StaticResource IconText}" Margin="0,0,8,0" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="Tick" Text="&#xE73E;" Style="{StaticResource IconText}" FontSize="12" Margin="8,0,0,0" Visibility="Collapsed" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                            </StackPanel>
+                                        </Button>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding IsAdded}" Value="True"><Setter TargetName="Tick" Property="Visibility" Value="Visible" /></DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <!-- drop zone -->
+                            <Grid MinHeight="92" Margin="0,4,0,0">
+                                <Rectangle x:Name="DropRect" RadiusX="8" RadiusY="8" StrokeDashArray="4 3" StrokeThickness="1.5" Stroke="{DynamicResource ControlStrongStrokeColorDefaultBrush}" />
+                                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                        <TextBlock Text="&#xE8B7;" Style="{StaticResource IconText}" FontSize="22" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,12,0" />
+                                        <TextBlock Text="Drag folders here, or" Style="{StaticResource BodySecondary}" VerticalAlignment="Center" />
+                                        <Button Style="{StaticResource PrimaryButton}" Content="Choose folders..." Click="AddFolders_Click" Margin="12,0,0,0" MinHeight="32" Padding="16,5" AutomationProperties.Name="Add folders to scan" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- selected -->
+                            <Grid Margin="0,18,0,8">
+                                <TextBlock Style="{StaticResource BodyStrong}"><Run Text="Selected locations" /><Run Text=" " /><Run Text="{Binding Roots.Count, Mode=OneWay, StringFormat=({0})}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" /></TextBlock>
+                            </Grid>
+                            <TextBlock Style="{StaticResource BodySecondary}" FontSize="13" Text="Nothing selected yet. Pick a folder above to begin." Visibility="{Binding HasNoRoots, Converter={StaticResource BoolToVis}}" x:Name="NoRootsHint" />
+                            <ItemsControl ItemsSource="{Binding Roots}" IsTabStop="False" AutomationProperties.Name="Selected locations">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource Surface}" Padding="12,8" Margin="0,0,0,6" Background="{DynamicResource ControlFillColorDefaultBrush}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Glyph}" Style="{StaticResource IconText}" Margin="0,0,12,0" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}" FontSize="14" />
+                                                    <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}" Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                                               Visibility="{Binding HasNote, Converter={StaticResource BoolToVis}}" />
+                                                </StackPanel>
+                                                <Button Grid.Column="2" Style="{StaticResource IconButton}" Click="RemoveRoot_Click" ToolTip="Remove from scan" AutomationProperties.Name="Remove this location from the scan">
+                                                    <TextBlock Text="&#xE711;" Style="{StaticResource IconText}" FontSize="12" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                </Button>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <!-- whole drives -->
+                            <Expander x:Name="DrivesExpander" Style="{StaticResource InnerSection}" Margin="0,10,0,0" AutomationProperties.Name="Scan a whole drive">
+                                <Expander.Header>
+                                    <StackPanel Orientation="Horizontal" Margin="0,2">
+                                        <TextBlock Text="&#xEDA2;" Style="{StaticResource IconText}" Margin="0,0,10,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="Scan a whole drive" VerticalAlignment="Center" FontSize="14" />
+                                    </StackPanel>
+                                </Expander.Header>
+                                <StackPanel Margin="4,8,4,4">
+                                    <ctl:InfoBarControl Severity="Caution" Message="A whole drive has a lot of files, so the scan takes longer. Windows and program folders are skipped by default." Margin="0,0,0,12" />
+                                    <ItemsControl ItemsSource="{Binding Drives}" IsTabStop="False" AutomationProperties.Name="Available drives">
+                                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Style="{StaticResource TileButton}" Width="300" Margin="0,0,10,10" Click="AddDrive_Click" AutomationProperties.Name="{Binding Title}" ToolTip="Add this drive to the scan">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="36" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding Glyph}" Style="{StaticResource IconText}" FontSize="22" HorizontalAlignment="Left" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                        <StackPanel Grid.Column="1">
+                                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
+                                                                <Run Text="{Binding Kind, Mode=OneWay}" /><Run Text=" - " /><Run Text="{Binding SpaceText, Mode=OneWay}" />
+                                                            </TextBlock>
+                                                            <ProgressBar Height="4" Margin="0,6,0,0" Minimum="0" Maximum="100" Value="{Binding UsedPercent, Mode=OneWay}" />
+                                                        </StackPanel>
+                                                        <TextBlock Grid.Column="2" Text="&#xE710;" Style="{StaticResource IconText}" Margin="12,0,0,0" FontSize="14" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                    </Grid>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <Button Style="{StaticResource SubtleButton}" Content="Refresh drives" Click="RefreshDrives_Click" HorizontalAlignment="Left" />
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- STEP 2: WHAT -->
+                <Border Style="{StaticResource Card}" Padding="24,20" Margin="0,12,0,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource StepNumber}"><TextBlock Text="2" FontWeight="SemiBold" Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="What do you want to find?" Style="{StaticResource SubtitleText}" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,12" Text="Exact copies are always found. Pick how much more to look for; you can fine-tune this under Advanced." />
+                            <UniformGrid Columns="3">
+                                <RadioButton GroupName="preset" Style="{StaticResource ChoiceCard}" IsChecked="{Binding Preset, Converter={StaticResource EnumEquals}, ConverterParameter=Quick}"
+                                             AutomationProperties.Name="Quick: exact copies only">
+                                    <StackPanel>
+                                        <TextBlock Text="&#xE945;" Style="{StaticResource IconText}" FontSize="22" HorizontalAlignment="Left" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                        <TextBlock Text="Quick" Style="{StaticResource SubtitleText}" Margin="0,10,0,0" />
+                                        <TextBlock Text="Exact copies only" Style="{StaticResource BodyStrong}" FontSize="13" Margin="0,2,0,0" />
+                                        <TextBlock Text="Files that are identical, byte for byte. The fastest option, and nothing needs checking by eye." Style="{StaticResource Caption}" Margin="0,6,24,0" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton GroupName="preset" Style="{StaticResource ChoiceCard}" IsChecked="{Binding Preset, Converter={StaticResource EnumEquals}, ConverterParameter=Photos}"
+                                             AutomationProperties.Name="Photos: exact copies and edited photos">
+                                    <StackPanel>
+                                        <TextBlock Text="&#xE91B;" Style="{StaticResource IconText}" FontSize="22" HorizontalAlignment="Left" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                        <TextBlock Text="Photos" Style="{StaticResource SubtitleText}" Margin="0,10,0,0" />
+                                        <TextBlock Text="Exact copies and edited photos" Style="{StaticResource BodyStrong}" FontSize="13" Margin="0,2,0,0" />
+                                        <TextBlock Text="Also finds pictures that were resized, re-saved or lightly edited. Good for phone and camera folders." Style="{StaticResource Caption}" Margin="0,6,24,0" />
+                                    </StackPanel>
+                                </RadioButton>
+                                <RadioButton GroupName="preset" Style="{StaticResource ChoiceCard}" IsChecked="{Binding Preset, Converter={StaticResource EnumEquals}, ConverterParameter=Everything}" Margin="0"
+                                             AutomationProperties.Name="Everything: all kinds of similar files">
+                                    <StackPanel>
+                                        <TextBlock Text="&#xE71D;" Style="{StaticResource IconText}" FontSize="22" HorizontalAlignment="Left" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+                                        <TextBlock Text="Everything" Style="{StaticResource SubtitleText}" Margin="0,10,0,0" />
+                                        <TextBlock Text="Photos, videos, music, documents" Style="{StaticResource BodyStrong}" FontSize="13" Margin="0,2,0,0" />
+                                        <TextBlock Text="Looks for similar files of every kind, plus archives. Takes the longest." Style="{StaticResource Caption}" Margin="0,6,24,0" />
+                                    </StackPanel>
+                                </RadioButton>
+                            </UniformGrid>
+                            <ctl:InfoBarControl Severity="Info" Margin="0,12,0,0" Visibility="{Binding IsCustomPreset, Converter={StaticResource BoolToVis}}"
+                                                Message="You picked your own mix under Advanced. Choosing a card above replaces it." />
+                            <ctl:InfoBarControl Severity="Caution" Margin="0,12,0,0" Visibility="{Binding HasFfmpeg, Converter={StaticResource InverseBoolToVis}}"
+                                                Message="ffmpeg was not found, so similar videos and music cannot be checked. Exact copies work without it. You can set ffmpeg up in Settings." />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- ADVANCED -->
+                <Expander x:Name="AdvancedExpander" Margin="0,12,0,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Advanced options">
+                    <Expander.Header>
+                        <StackPanel Margin="0,6">
+                            <TextBlock Text="Advanced options" Style="{StaticResource SubtitleText}" />
+                            <TextBlock Style="{StaticResource Caption}" Text="Filters, how similar is similar, speed and graphics card, repeat automatically." />
+                        </StackPanel>
+                    </Expander.Header>
+                    <StackPanel Margin="4,4,4,8">
+                        <!-- detailed choices -->
+                        <Expander x:Name="KindsExpander" Style="{StaticResource InnerSection}">
+                            <Expander.Header>
+                                <StackPanel Margin="0,4">
+                                    <TextBlock Text="Detailed choices" Style="{StaticResource BodyStrong}" />
+                                    <TextBlock Style="{StaticResource Caption}" Text="Switch each kind of similarity on or off." />
+                                </StackPanel>
+                            </Expander.Header>
+                            <UniformGrid Columns="2" Margin="4,8,4,4">
+                                <CheckBox Content="Similar pictures (resized, re-compressed, cropped)" IsChecked="{Binding AnalyzeImages}" Margin="0,3" />
+                                <CheckBox Content="Similar videos (needs ffmpeg)" IsChecked="{Binding AnalyzeVideos}" Margin="0,3" />
+                                <CheckBox Content="Similar music and audio (needs ffmpeg)" IsChecked="{Binding AnalyzeAudio}" Margin="0,3" />
+                                <CheckBox Content="Similar documents (PDF, Office, text)" IsChecked="{Binding AnalyzeDocuments}" Margin="0,3" />
+                                <CheckBox Content="Archives (ZIP, 7z, RAR, ...)" IsChecked="{Binding AnalyzeArchives}" Margin="0,3" />
+                            </UniformGrid>
+                        </Expander>
+
+                        <!-- FILTERS -->
+                        <Expander x:Name="FiltersExpander" Style="{StaticResource InnerSection}">
+                            <Expander.Header>
+                                <StackPanel Margin="0,4">
+                                    <TextBlock Text="Filters and exclusions" Style="{StaticResource BodyStrong}" />
+                                    <TextBlock Style="{StaticResource Caption}" Text="Skip folders, file types or sizes you do not care about." />
+                                </StackPanel>
+                            </Expander.Header>
+                            <StackPanel Margin="4,8,4,4">
+                                <TextBlock Text="Folders to skip" FontWeight="SemiBold" />
+                                <ItemsControl ItemsSource="{Binding ExcludeFolders}" IsTabStop="False" Margin="0,6,0,0">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding}" />
+                                                <Button Grid.Column="1" Style="{StaticResource IconButton}" Click="RemoveExclude_Click" ToolTip="Stop skipping this folder" AutomationProperties.Name="Stop skipping this folder">
+                                                    <TextBlock Text="&#xE711;" Style="{StaticResource IconText}" FontSize="12" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                                </Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <Button Style="{StaticResource SecondaryButton}" Content="Add folder to skip..." Click="AddExclude_Click" HorizontalAlignment="Left" Margin="0,4,0,14" />
+
+                                <TextBlock Text="File name patterns to skip" FontWeight="SemiBold" />
+                                <TextBlock Style="{StaticResource CaptionText}" Text="Separate with commas. Example: *.tmp, ~*, Thumbs.db" Margin="0,2,0,4" />
+                                <TextBox Text="{Binding ExcludePatternsText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="File name patterns to skip" Margin="0,0,0,14" />
+
+                                <TextBlock Text="Only look at these file types (optional)" FontWeight="SemiBold" />
+                                <TextBlock Style="{StaticResource CaptionText}" Text="Leave empty to include every type. Example: .jpg, .png, .pdf" Margin="0,2,0,4" />
+                                <TextBox Text="{Binding IncludeExtensionsText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="File types to include" />
+                                <WrapPanel Margin="0,8,0,14">
+                                    <Button Style="{StaticResource SecondaryButton}" Content="Photos" Tag="photos" Click="Preset_Click" Margin="0,0,8,0" />
+                                    <Button Style="{StaticResource SecondaryButton}" Content="Videos" Tag="videos" Click="Preset_Click" Margin="0,0,8,0" />
+                                    <Button Style="{StaticResource SecondaryButton}" Content="Music" Tag="music" Click="Preset_Click" Margin="0,0,8,0" />
+                                    <Button Style="{StaticResource SecondaryButton}" Content="Documents" Tag="documents" Click="Preset_Click" Margin="0,0,8,0" />
+                                    <Button Style="{StaticResource SubtleButton}" Content="Clear" Tag="" Click="Preset_Click" />
+                                </WrapPanel>
+
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="20" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="Ignore files smaller than (KB)" FontWeight="SemiBold" />
+                                        <TextBox Text="{Binding MinSizeKb, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,0" AutomationProperties.Name="Smallest file size in kilobytes" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Ignore files larger than (MB, 0 = no limit)" FontWeight="SemiBold" />
+                                        <TextBox Text="{Binding MaxSizeMb, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,0" AutomationProperties.Name="Largest file size in megabytes" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <CheckBox Content="Include hidden files and folders" IsChecked="{Binding IncludeHidden}" />
+                                <CheckBox Content="Skip Windows and system folders (recommended)" IsChecked="{Binding ExcludeSystemFolders}" Margin="0,6,0,0" />
+                                <TextBlock Style="{StaticResource CaptionText}" Margin="28,0,0,0"
+                                           Text="Folders such as Windows, Program Files and the Recycle Bin hold files programs need. Removing a copy could break them, so they are left out." />
+                                <CheckBox Content="Follow shortcuts to other folders (junctions and symbolic links)" IsChecked="{Binding FollowReparsePoints}" Margin="0,6,0,0" />
+                                <TextBlock Style="{StaticResource CaptionText}" Margin="28,0,0,0" Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                           Text="Off is safer. Turning this on can make the same files appear twice, or lead the scan outside the folders you picked." />
+                            </StackPanel>
+                        </Expander>
+
+                        <!-- SIMILARITY -->
+                        <Expander x:Name="SimilarityExpander" Style="{StaticResource InnerSection}">
+                            <Expander.Header>
+                                <StackPanel Margin="0,4">
+                                    <TextBlock Text="How similar is similar?" Style="{StaticResource BodyStrong}" />
+                                    <TextBlock Style="{StaticResource Caption}" Text="The defaults work well for most people." />
+                                </StackPanel>
+                            </Expander.Header>
+                            <StackPanel Margin="4,8,4,4">
+                                <TextBlock Text="Picture strictness" FontWeight="SemiBold" />
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="52" /><ColumnDefinition Width="*" /><ColumnDefinition Width="52" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Strict" Style="{StaticResource CaptionText}" VerticalAlignment="Center" />
+                                    <Slider Grid.Column="1" Minimum="2" Maximum="16" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding ImageHamming}"
+                                            AutomationProperties.Name="Picture strictness. Left is strict, right is loose." />
+                                    <TextBlock Grid.Column="2" Text="Loose" Style="{StaticResource CaptionText}" VerticalAlignment="Center" TextAlignment="Right" />
+                                </Grid>
+                                <TextBlock Text="{Binding ImageStrictnessLabel}" Style="{StaticResource SecondaryText}" Margin="0,2,0,8" />
+                                <CheckBox Content="Also find cropped copies" IsChecked="{Binding DetectCrops}" />
+                                <CheckBox Content="Also find rotated and mirrored copies" IsChecked="{Binding DetectRotations}" Margin="0,4,0,14" />
+
+                                <TextBlock Text="Videos" FontWeight="SemiBold" />
+                                <Slider Minimum="60" Maximum="98" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding VideoPercent}" Margin="0,4,0,0" AutomationProperties.Name="Video similarity threshold in percent" />
+                                <TextBlock Text="{Binding VideoLabel}" Style="{StaticResource SecondaryText}" Margin="0,0,0,12" />
+
+                                <TextBlock Text="Audio" FontWeight="SemiBold" />
+                                <Slider Minimum="60" Maximum="98" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding AudioPercent}" Margin="0,4,0,0" AutomationProperties.Name="Audio similarity threshold in percent" />
+                                <TextBlock Text="{Binding AudioLabel}" Style="{StaticResource SecondaryText}" Margin="0,0,0,12" />
+
+                                <TextBlock Text="Documents" FontWeight="SemiBold" />
+                                <Slider Minimum="50" Maximum="98" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding DocumentPercent}" Margin="0,4,0,0" AutomationProperties.Name="Document similarity threshold in percent" />
+                                <TextBlock Text="{Binding DocumentLabel}" Style="{StaticResource SecondaryText}" Margin="0,0,0,12" />
+
+                                <Button Style="{StaticResource SecondaryButton}" Content="Reset to recommended" Click="ResetSimilarity_Click" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Expander>
+
+                        <!-- PERFORMANCE -->
+                        <Expander x:Name="PerformanceExpander" Style="{StaticResource InnerSection}">
+                            <Expander.Header>
+                                <StackPanel Margin="0,4">
+                                    <TextBlock Text="Speed and computer load" Style="{StaticResource BodyStrong}" />
+                                    <TextBlock Style="{StaticResource Caption}" Text="Balanced keeps your PC responsive while scanning." />
+                                </StackPanel>
+                            </Expander.Header>
+                            <StackPanel Margin="4,8,4,4">
+                                <Border Style="{StaticResource SegmentedHost}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton GroupName="perf" Style="{StaticResource SegmentedItem}" Content="Power saver" IsChecked="{Binding Mode, Converter={StaticResource EnumEquals}, ConverterParameter=PowerSaver}" />
+                                        <RadioButton GroupName="perf" Style="{StaticResource SegmentedItem}" Content="Balanced" IsChecked="{Binding Mode, Converter={StaticResource EnumEquals}, ConverterParameter=Balanced}" />
+                                        <RadioButton GroupName="perf" Style="{StaticResource SegmentedItem}" Content="High performance" IsChecked="{Binding Mode, Converter={StaticResource EnumEquals}, ConverterParameter=HighPerformance}" />
+                                        <RadioButton GroupName="perf" Style="{StaticResource SegmentedItem}" Content="Custom" Margin="0" IsChecked="{Binding Mode, Converter={StaticResource EnumEquals}, ConverterParameter=Custom}" />
+                                    </StackPanel>
+                                </Border>
+                                <TextBlock Text="{Binding ResolvedText}" Style="{StaticResource SecondaryText}" Margin="0,8,0,8" />
+                                <CheckBox IsChecked="{Binding HddFriendly}" Margin="0,0,0,2" AutomationProperties.Name="Hard disk friendly: read one file at a time">
+                                    <TextBlock TextWrapping="Wrap" Text="Hard disk (HDD) friendly: read one file at a time" />
+                                </CheckBox>
+                                <TextBlock Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="24,0,0,4"
+                                           Text="For spinning hard disks: files are read one after another instead of several at once, so the drive's head does not jump back and forth. The matching rules do not change; the first scan is slower." />
+                                <TextBlock Text="{Binding HddNote}" Style="{StaticResource SecondaryText}" TextWrapping="Wrap" Margin="24,0,0,8" Visibility="{Binding HddNote, Converter={StaticResource NotEmptyToVis}}" />
+
+                                <StackPanel Visibility="{Binding IsCustomMode, Converter={StaticResource BoolToVis}}">
+                                    <TextBlock Style="{StaticResource BodyText}" Margin="0,4,0,0"><Run Text="Worker threads: " /><Run Text="{Binding Threads, Mode=OneWay, Converter={StaticResource DoubleFormat}, ConverterParameter=0}" FontWeight="SemiBold" /></TextBlock>
+                                    <Slider Minimum="1" Maximum="{Binding CoreCount, Mode=OneWay}" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding Threads}" AutomationProperties.Name="Worker threads" />
+                                    <TextBlock Style="{StaticResource BodyText}" Margin="0,8,0,0"><Run Text="Working memory (MB): " /><Run Text="{Binding MemoryMb, Mode=OneWay, Converter={StaticResource DoubleFormat}, ConverterParameter=0}" FontWeight="SemiBold" /></TextBlock>
+                                    <Slider Minimum="256" Maximum="16384" TickFrequency="256" IsSnapToTickEnabled="True" Value="{Binding MemoryMb}" AutomationProperties.Name="Working memory in megabytes" />
+                                    <TextBlock Style="{StaticResource BodyText}" Margin="0,8,0,0"><Run Text="Files processed at the same time: " /><Run Text="{Binding ConcurrentFiles, Mode=OneWay, Converter={StaticResource DoubleFormat}, ConverterParameter=0}" FontWeight="SemiBold" /></TextBlock>
+                                    <Slider Minimum="1" Maximum="64" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding ConcurrentFiles}" AutomationProperties.Name="Concurrent files" />
+                                    <TextBlock Style="{StaticResource BodyText}" Margin="0,8,0,0"><Run Text="ffmpeg processes at once: " /><Run Text="{Binding ExternalProcesses, Mode=OneWay, Converter={StaticResource DoubleFormat}, ConverterParameter=0}" FontWeight="SemiBold" /></TextBlock>
+                                    <Slider Minimum="1" Maximum="16" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding ExternalProcesses}" AutomationProperties.Name="External processes" />
+                                </StackPanel>
+
+                                <ctl:GraphicsSettingsNote />
+                            </StackPanel>
+                        </Expander>
+
+                        <!-- SCHEDULE -->
+                        <Expander x:Name="ScheduleExpander" Style="{StaticResource InnerSection}">
+                            <Expander.Header>
+                                <StackPanel Margin="0,4">
+                                    <TextBlock Text="Repeat this scan automatically" Style="{StaticResource BodyStrong}" />
+                                    <TextBlock Style="{StaticResource Caption}" Text="Save these settings as a scheduled scan." />
+                                </StackPanel>
+                            </Expander.Header>
+                            <StackPanel Margin="4,8,4,4">
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="20" /><ColumnDefinition Width="160" /></Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="Name" FontWeight="SemiBold" />
+                                        <TextBox Text="{Binding ScheduleName, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,0" AutomationProperties.Name="Schedule name" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Every (hours)" FontWeight="SemiBold" />
+                                        <TextBox Text="{Binding ScheduleHours, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,0" AutomationProperties.Name="Repeat every this many hours" />
+                                    </StackPanel>
+                                </Grid>
+                                <Button Style="{StaticResource SecondaryButton}" Content="Save as scheduled scan" Click="SaveSchedule_Click" HorizontalAlignment="Left" Margin="0,12,0,0" IsEnabled="{Binding CanStart}" />
+                                <TextBlock Text="{Binding ScheduleMessage}" Style="{StaticResource SecondaryText}" Margin="0,8,0,0" Visibility="{Binding ScheduleMessage, Converter={StaticResource NotEmptyToVis}}" />
+                                <TextBlock Style="{StaticResource CaptionText}" Margin="0,8,0,0"
+                                           Text="Scheduled scans run while DupScout is open. In Settings you can also register them with Windows Task Scheduler so they run when the app is closed." />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </Expander>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- STEP 3: REVIEW AND START (always visible) -->
+        <Border Grid.Row="1" Background="{DynamicResource SolidBackgroundFillColorSecondaryBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0" Padding="32,14">
+            <Grid MaxWidth="980">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource StepNumber}" VerticalAlignment="Center"><TextBlock Text="3" FontWeight="SemiBold" Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
+                    <TextBlock Text="Review and start" Style="{StaticResource BodyStrong}" />
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" MaxHeight="48" TextTrimming="CharacterEllipsis" Visibility="{Binding CanStart, Converter={StaticResource BoolToVis}}">
+                        <Run Text="{Binding SummaryLocations, Mode=OneWay}" /><Run Text="   -   " /><Run Text="{Binding SummaryFinding, Mode=OneWay}" /><Run Text="   -   " /><Run Text="{Binding SummarySpeed, Mode=OneWay}" />
+                    </TextBlock>
+                    <TextBlock Text="{Binding StartDisabledReason}" Style="{StaticResource Caption}" Foreground="{DynamicResource SystemFillColorCautionBrush}" AutomationProperties.LiveSetting="Polite"
+                               Visibility="{Binding StartDisabledReason, Converter={StaticResource NotEmptyToVis}}" />
+                </StackPanel>
+                <Button Grid.Column="2" x:Name="StartButton" Style="{StaticResource PrimaryButton}" Padding="28,10" FontSize="15" IsEnabled="{Binding CanStart}" Click="Start_Click" AutomationProperties.Name="Start scan">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE768;" Style="{StaticResource IconText}" Margin="0,0,10,0" Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+                        <TextBlock Text="Start scan" />
+                    </StackPanel>
+                </Button>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

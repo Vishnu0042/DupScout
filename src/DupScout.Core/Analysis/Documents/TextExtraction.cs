@@ -1,0 +1,174 @@
+using System.IO.Compression;
+using System.Text;
+using System.Xml;
+
+namespace DupScout.Core.Analysis.Documents;
+
+/// <summary>Hard resource caps shared by every document text extractor.</summary>
+internal static class DocLimits
+{
+    public const int MaxChars = 5_000_000;              // extracted text; the rest is dropped (blob is flagged truncated)
+    public const long MaxPartBytes = 64L << 20;         // uncompressed bytes of one zip part (xml / xhtml)
+    public const long MaxTotalBytes = 256L << 20;       // uncompressed bytes of all zip parts read for one document
+    public const int MaxZipEntries = 20_000;
+    public const long MaxZipFileBytes = 2L << 30;
+    public const long MaxPdfBytes = 256L << 20;
+    public const int MaxPdfPages = 5_000;
+    public const long MaxTextBytes = 32L << 20;         // txt/csv/md/rtf bytes read
+    public const int MaxRatio = 500;                    // declared uncompressed/compressed ratio guard (deflate cannot exceed ~1030)
+    public static readonly TimeSpan Deadline = TimeSpan.FromSeconds(60);
+}
+
+/// <summary>Bounded text accumulator. Extractors stop as soon as <see cref="Full"/> is set.</summary>
+internal sealed class TextSink
+{
+    private readonly StringBuilder _sb = new();
+    private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+    private readonly CancellationToken _ct;
+    private readonly int _max; private readonly bool _breaks;
+    public TextSink(CancellationToken ct, int maxChars = DocLimits.MaxChars, bool keepBreaks = false) { _ct = ct; _max = Math.Min(maxChars, DocLimits.MaxChars); _breaks = keepBreaks; }
+    public bool Full { get; private set; }
+    public bool InputCut { get; set; }                  // extractor dropped input (byte/page cap)
+    public bool Truncated => Full || InputCut;
+    public int Pages { get; set; }
+    public int Length => _sb.Length;
+
+    public void Append(ReadOnlySpan<char> s)
+    {
+        int room = _max - _sb.Length;
+        if (s.Length >= room) { _sb.Append(s[..room]); Full = true; return; }
+        _sb.Append(s);
+    }
+    public void Append(char c) { if (_sb.Length >= _max) Full = true; else _sb.Append(c); }
+    public void Space() => Append(' ');
+    /// <summary>Paragraph / line break: a newline when raw text is wanted (UI preview), otherwise a plain separator.</summary>
+    public void Break() { if (!_breaks) Append(' '); else if (_sb.Length > 0 && _sb[^1] != '\n') Append('\n'); }
+
+    /// <summary>Cheap cancellation + deadline check; call between pages / every few thousand nodes.</summary>
+    public void Check()
+    {
+        _ct.ThrowIfCancellationRequested();
+        if (_clock.Elapsed > DocLimits.Deadline) throw new TimeoutException("document extraction deadline exceeded");
+    }
+    public override string ToString() => _sb.ToString();
+}
+
+internal interface ITextExtractor
+{
+    string FormatName { get; }
+    /// <summary>Reads the (seekable, read-only) file into the sink. False = not parseable. May throw on corrupt input (caller catches).</summary>
+    bool Extract(Stream file, TextSink sink);
+}
+
+/// <summary>Read-limited stream: throws once more than the allowed bytes were produced (zip-bomb guard).</summary>
+internal sealed class LimitedStream : Stream
+{
+    private readonly Stream _inner; private long _left; private readonly Action<int>? _onRead;
+    public LimitedStream(Stream inner, long limit, Action<int>? onRead = null) { _inner = inner; _left = limit; _onRead = onRead; }
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+    public override int Read(Span<byte> buffer)
+    {
+        int n = _inner.Read(buffer);
+        if (n > 0)
+        {
+            _left -= n; _onRead?.Invoke(n);
+            if (_left < 0) throw new InvalidDataException("entry exceeds uncompressed size cap");
+        }
+        return n;
+    }
+    public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override long Seek(long o, SeekOrigin s) => throw new NotSupportedException();
+    public override void SetLength(long v) => throw new NotSupportedException();
+    public override void Write(byte[] b, int o, int c) => throw new NotSupportedException();
+    protected override void Dispose(bool disposing) { if (disposing) _inner.Dispose(); base.Dispose(disposing); }
+}
+
+/// <summary>A zip container opened for reading with caps; entries are only ever addressed as dictionary keys, never as paths.</summary>
+internal sealed class SafeZip : IDisposable
+{
+    private readonly ZipArchive _zip;
+    private long _total;
+    private SafeZip(ZipArchive z) { _zip = z; }
+
+    public static SafeZip? Open(Stream s)
+    {
+        if (s.Length > DocLimits.MaxZipFileBytes || s.Length < 22) return null;
+        try
+        {
+            var z = new ZipArchive(s, ZipArchiveMode.Read, leaveOpen: true);
+            if (z.Entries.Count > DocLimits.MaxZipEntries) { z.Dispose(); return null; }
+            return new SafeZip(z);
+        }
+        catch (InvalidDataException) { return null; }
+    }
+
+    public IEnumerable<string> Names => _zip.Entries.Select(e => e.FullName);
+    public bool Has(string name) => _zip.GetEntry(name) != null;
+
+    /// <summary>Opens a part for streaming read, or null if missing. Throws InvalidDataException on bomb-like entries.</summary>
+    public Stream? Open(string name)
+    {
+        var e = _zip.GetEntry(name);
+        if (e == null) return null;
+        if (e.Length > DocLimits.MaxPartBytes) throw new InvalidDataException("part too large");
+        if (e.Length > (8L << 20) && e.CompressedLength > 0 && e.Length / e.CompressedLength > DocLimits.MaxRatio)
+            throw new InvalidDataException("suspicious compression ratio");
+        long budget = DocLimits.MaxTotalBytes - _total;
+        if (budget <= 0) throw new InvalidDataException("total uncompressed budget exhausted");
+        return new LimitedStream(e.Open(), Math.Min(DocLimits.MaxPartBytes, budget), n => _total += n);
+    }
+
+    public void Dispose() => _zip.Dispose();
+}
+
+internal static class Xml
+{
+    /// <summary>DTDs are prohibited outright (XXE / entity bombs => XmlException => document skipped); no resolver.</summary>
+    public static XmlReader Create(Stream s) => XmlReader.Create(s, new XmlReaderSettings
+    {
+        DtdProcessing = DtdProcessing.Prohibit,
+        XmlResolver = null,
+        MaxCharactersFromEntities = 0,
+        MaxCharactersInDocument = DocLimits.MaxPartBytes,
+        CheckCharacters = false,
+        IgnoreComments = true,
+        IgnoreProcessingInstructions = true,
+        CloseInput = false,
+    });
+
+    /// <summary>
+    /// Generic text walker. Text nodes inside <paramref name="textElements"/> (or everywhere when null) are appended;
+    /// separators are inserted at <paramref name="breakEnd"/> end-tags and <paramref name="breakStart"/> start-tags.
+    /// </summary>
+    public static void Walk(Stream s, TextSink sink, ISet<string>? textElements, ISet<string> breakEnd, ISet<string> breakStart, ISet<string>? skip = null)
+    {
+        using var r = Create(s);
+        int inText = 0, skipDepth = -1, n = 0;
+        while (!sink.Full && r.Read())
+        {
+            if ((++n & 0xFFF) == 0) sink.Check();
+            switch (r.NodeType)
+            {
+                case XmlNodeType.Element:
+                    if (skipDepth >= 0) { if (!r.IsEmptyElement) skipDepth++; break; }
+                    var ln = r.LocalName;
+                    if (skip != null && skip.Contains(ln)) { if (!r.IsEmptyElement) skipDepth = 1; break; }
+                    if (breakStart.Contains(ln)) { if (ln is "br" or "cr" or "line-break") sink.Break(); else sink.Space(); }
+                    if (textElements != null && textElements.Contains(ln) && !r.IsEmptyElement) inText++;
+                    break;
+                case XmlNodeType.EndElement:
+                    if (skipDepth >= 0) { if (--skipDepth == 0) skipDepth = -1; break; }
+                    var le = r.LocalName;
+                    if (textElements != null && textElements.Contains(le) && inText > 0) inText--;
+                    if (breakEnd.Contains(le)) sink.Break();
+                    break;
+                case XmlNodeType.Text: case XmlNodeType.CDATA: case XmlNodeType.SignificantWhitespace: case XmlNodeType.Whitespace:
+                    if (skipDepth < 0 && (textElements == null || inText > 0)) sink.Append(r.Value);
+                    break;
+            }
+        }
+    }
+}

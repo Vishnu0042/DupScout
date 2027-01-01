@@ -1,0 +1,50 @@
+﻿<UserControl x:Class="DupScout.App.Compare.MediaPane"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/DupScout;component/Controls/SharedResources.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Border Style="{StaticResource RPane}" Background="#FF101010" ClipToBounds="True">
+            <Grid>
+                <MediaElement x:Name="Player" LoadedBehavior="Manual" UnloadedBehavior="Manual" Stretch="Uniform" IsMuted="True" ScrubbingEnabled="True"
+                              MediaOpened="Player_MediaOpened" MediaFailed="Player_MediaFailed" MediaEnded="Player_MediaEnded" />
+                <StackPanel x:Name="AudioNote" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed">
+                    <TextBlock Text="&#xE8D6;" FontFamily="{StaticResource RIconFont}" FontSize="48" Foreground="#FFBBBBBB" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="AudioNoteText" Foreground="#FFBBBBBB" FontSize="12" Margin="0,8,0,0" HorizontalAlignment="Center" />
+                </StackPanel>
+                <TextBlock x:Name="ErrorText" Foreground="#FFE0E0E0" FontSize="12" TextWrapping="Wrap" Margin="16" VerticalAlignment="Center" HorizontalAlignment="Center"
+                           TextAlignment="Center" Visibility="Collapsed" />
+            </Grid>
+        </Border>
+        <Grid Grid.Row="1" Margin="0,8,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Button x:Name="PlayButton" Click="Play_Click" Padding="10,5" Margin="0,0,8,0" AutomationProperties.Name="Play or pause">
+                <TextBlock x:Name="PlayGlyph" Text="&#xE768;" FontFamily="{StaticResource RIconFont}" FontSize="14" />
+            </Button>
+            <Slider x:Name="Seek" Grid.Column="1" Minimum="0" Maximum="1" VerticalAlignment="Center" ValueChanged="Seek_ValueChanged"
+                    PreviewMouseLeftButtonDown="Seek_Down" AutomationProperties.Name="Seek" IsEnabled="False" />
+            <TextBlock x:Name="TimeText" Grid.Column="2" Text="0:00 / 0:00" Style="{StaticResource RSecondary}" VerticalAlignment="Center" Margin="10,0,8,0" MinWidth="86" TextAlignment="Right" />
+            <ToggleButton x:Name="MuteButton" Grid.Column="3" IsChecked="True" Padding="9,5" Checked="Mute_Changed" Unchecked="Mute_Changed"
+                          ToolTip="Muted by default. Click to hear this file." AutomationProperties.Name="Mute">
+                <TextBlock x:Name="MuteGlyph" Text="&#xE74F;" FontFamily="{StaticResource RIconFont}" FontSize="14" />
+            </ToggleButton>
+            <Slider x:Name="VolumeSlider" Grid.Column="4" Width="90" Minimum="0" Maximum="1" Value="0.5" VerticalAlignment="Center" Margin="8,0,0,0"
+                    ValueChanged="Volume_ValueChanged" AutomationProperties.Name="Volume" ToolTip="Volume" />
+        </Grid>
+    </Grid>
+</UserControl>

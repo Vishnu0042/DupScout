@@ -1,0 +1,816 @@
+using System.Text.Json;
+using DupScout.Core.Infrastructure;
+using DupScout.Core.Models;
+using DupScout.Core.Scanning;
+using DupScout.Core.Storage;
+using Microsoft.Data.Sqlite;
+
+namespace DupScout.Core.Quarantine;
+
+/// <summary>A copy that must still be in its place (and unchanged) when a file of its group is moved.</summary>
+public sealed record KeeperRef(string Path, long? Size, DateTime? ModifiedUtc);
+
+/// <summary>
+/// One approved move. The optional Expected* values come from the scan (RemovalPlan fills them): the file is only moved when it still
+/// matches them, and (when Keepers is set) only while at least one keeper still exists unchanged.
+/// </summary>
+public sealed record PlannedMove(string OriginalPath, string QuarantinePath, long Size, string GroupLabel, bool SameVolume, string? Warning)
+{
+    public long? ExpectedSize { get; init; }
+    public DateTime? ExpectedModifiedUtc { get; init; }
+    public string? ExpectedSha256 { get; init; }
+    public IReadOnlyList<KeeperRef>? Keepers { get; init; }
+}
+public sealed record QuarantinePlan(string Label, string Root, IReadOnlyList<PlannedMove> Moves, IReadOnlyList<string> Refused)
+{
+    public long TotalBytes => Moves.Sum(m => m.Size);
+    public bool HasCrossVolume => Moves.Any(m => !m.SameVolume);
+}
+
+public enum QItemState { Pending, Copied, Verified, Moved, Restored, Failed, RestoreFailed }
+public sealed record QuarantineItem(long Id, long OpId, string OriginalPath, string QuarantinePath, string? Sha256, long Size, string State, string? Error, string? RestoredPath);
+public sealed record QuarantineOp(long Id, DateTime CreatedUtc, string Kind, string? Label, string State, string Root, string? ManifestPath, int Items, int Restorable);
+public sealed record OpResult(long OpId, int Succeeded, int Failed, IReadOnlyList<string> Messages, IReadOnlyList<FileOutcome>? Outcomes = null)
+{
+    public IReadOnlyList<FileOutcome> Files => Outcomes ?? Array.Empty<FileOutcome>();
+}
+
+/// <summary>Where a quarantined file would be restored to and whether anything is in the way.</summary>
+public enum RestoreIssue { None, NameTaken, FolderWillBeCreated, DriveMissing, Protected, SourceMissing }
+public sealed record RestoreTarget(QuarantineItem Item, string Target, RestoreIssue Issue, string Note)
+{
+    /// <summary>True when the user must pick another folder (the original place cannot be used).</summary>
+    public bool NeedsOtherFolder => Issue is RestoreIssue.DriveMissing or RestoreIssue.Protected;
+    public bool CanRestore => Issue != RestoreIssue.SourceMissing && !NeedsOtherFolder;
+}
+
+/// <summary>
+/// Reversible "move to review folder" workflow. There is intentionally NO permanent-delete feature in this application:
+/// the only file removal is the source side of an explicitly approved move, after the destination copy has been
+/// hash-verified (cross-volume), and cleanup of our own partial copy files inside the quarantine folder after a failed copy.
+/// Every operation is journaled in SQLite and in a JSON manifest next to the quarantined files.
+/// </summary>
+public sealed partial class QuarantineService
+{
+    private readonly Store _store; private readonly ILog _log; private readonly string _root;
+    public string Root => _root;
+
+    public QuarantineService(Store store, string root, ILog? log = null)
+    {
+        _store = store; _log = log ?? NullLog.Instance; _root = System.IO.Path.GetFullPath(root);
+        var key = DbKey(store);
+        _opLock = Gates.GetOrAdd(key, _ => new object());
+        OperationLockName = @"Local\DupScout.Quarantine." + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..24];
+    }
+
+    public static string CategoryFolder(GroupKind k) => k switch
+    {
+        GroupKind.Exact => "ExactDuplicates", GroupKind.SimilarImage => "SimilarImages", GroupKind.SimilarVideo => "SimilarVideos",
+        GroupKind.SimilarDocument => "SimilarDocuments", GroupKind.SimilarAudio => "SimilarAudio", _ => "OtherDuplicates"
+    };
+
+    /// <summary>Builds a preview of exactly what would happen. Nothing touches disk. Protected/missing/inside-quarantine files are refused.</summary>
+    public QuarantinePlan Plan(string label, IEnumerable<(string Path, GroupKind Kind)> selection)
+    {
+        var moves = new List<PlannedMove>(); var refused = new List<string>();
+        var opDir = System.IO.Path.Combine(_root, DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenSource = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int n = 0;
+        foreach (var (path, kind) in selection)
+        {
+            string full;
+            try { full = System.IO.Path.GetFullPath(path); } catch { refused.Add($"{path}: invalid path"); continue; }
+            if (!seenSource.Add(full)) continue;
+            if (Refusal(full) is { } block) { refused.Add($"{full}: {block.Reason}"); continue; }
+            if (!File.Exists(full)) { refused.Add($"{full}: file no longer exists"); continue; }
+            var fi = new FileInfo(full);
+            if ((fi.Attributes & FileAttributes.System) != 0) { refused.Add($"{full}: system file"); continue; }
+            if (fi.LinkTarget != null || (fi.Attributes & FileAttributes.ReparsePoint) != 0) { refused.Add($"{full}: link/reparse point"); continue; }
+            var destDir = System.IO.Path.Combine(opDir, CategoryFolder(kind));
+            var dest = System.IO.Path.Combine(destDir, $"{++n:D4}_{Sanitize(fi.Name)}");
+            while (!used.Add(dest) || File.Exists(dest)) dest = System.IO.Path.Combine(destDir, $"{++n:D4}_{Sanitize(fi.Name)}");
+            bool same = string.Equals(System.IO.Path.GetPathRoot(full), System.IO.Path.GetPathRoot(_root), StringComparison.OrdinalIgnoreCase);
+            moves.Add(new PlannedMove(full, dest, fi.Length, CategoryFolder(kind), same,
+                same ? null : "Different drive: will copy, verify the hash, and only then remove the original."));
+        }
+        return new QuarantinePlan(label, _root, moves, refused);
+    }
+
+    /// <summary>Location-based refusal (protected place or the review folder itself) for a full path; null when the location is acceptable.</summary>
+    public RemovalRefusal? Refusal(string fullPath)
+    {
+        if (IsInside(fullPath, _root)) return new(fullPath, RefusalKind.InReviewFolder, "It is already inside the review folder.");
+        var why = ProtectedPaths.RemovalBlockReason(fullPath, new[] { _root });
+        if (why != null) return new(fullPath, RefusalKind.Protected, why);
+        // a folder link (junction / symbolic link) on the path can lead somewhere else entirely: judge the place the file really is in too
+        var real = ResolveLinks(fullPath);
+        if (!string.Equals(real, fullPath, StringComparison.OrdinalIgnoreCase))
+        {
+            if (IsInside(real, _root)) return new(fullPath, RefusalKind.InReviewFolder, "A folder link on its path leads into the review folder.");
+            var why2 = ProtectedPaths.RemovalBlockReason(real, new[] { _root });
+            if (why2 != null) return new(fullPath, RefusalKind.Protected, "A folder link on its path leads into a protected place. " + why2);
+        }
+        // what Windows itself says about where the file is (subst drives, 8.3 names, links of any kind): judged as well, because ResolveLinks only follows junctions and symbolic links by their stored targets
+        var canon = ProtectedPaths.RealPath(fullPath);
+        if (canon != null && !string.Equals(canon, fullPath, StringComparison.OrdinalIgnoreCase) && !string.Equals(canon, real, StringComparison.OrdinalIgnoreCase))
+        {
+            var canonRoot = ProtectedPaths.RealPath(_root);
+            if (IsInside(canon, _root) || (canonRoot != null && IsInside(canon, canonRoot))) return new(fullPath, RefusalKind.InReviewFolder, "Its real location (a drive substitution or link on its path) is inside the review folder.");
+            var why3 = ProtectedPaths.RemovalBlockReason(canon, new[] { _root });
+            if (why3 != null) return new(fullPath, RefusalKind.Protected, "Its real location (a drive substitution or link on its path) is a protected place. " + why3);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The path with every folder link (junction or symbolic link) on it replaced by its real target, top down. Files are not followed (a file link is refused elsewhere).
+    /// Unchanged when there is no link or it cannot be read. Pure path logic plus metadata reads: nothing is opened, moved or created.
+    /// </summary>
+    public static string ResolveLinks(string fullPath, bool lastIsFile = true)
+    {
+        try
+        {
+            var root = System.IO.Path.GetPathRoot(fullPath); if (string.IsNullOrEmpty(root)) return fullPath;
+            var parts = fullPath[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+            var cur = root; int substitutions = 0;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                cur = System.IO.Path.Combine(cur, parts[i]);
+                if ((lastIsFile && i == parts.Length - 1) || !Directory.Exists(cur)) continue;          // the last part is the file itself
+                var di = new DirectoryInfo(cur);
+                if ((di.Attributes & FileAttributes.ReparsePoint) == 0 || di.LinkTarget == null) continue;
+                var target = di.ResolveLinkTarget(true);
+                if (target != null && ++substitutions <= 32) cur = System.IO.Path.GetFullPath(target.FullName);
+            }
+            return cur;
+        }
+        catch { return fullPath; }
+    }
+
+    /// <summary>Same drive for the real locations (folder links resolved), not just the drive letters in the paths.</summary>
+    private static bool SameRealVolume(string a, string b) =>
+        string.Equals(System.IO.Path.GetPathRoot(ResolveLinks(System.IO.Path.GetFullPath(a))), System.IO.Path.GetPathRoot(ResolveLinks(System.IO.Path.GetFullPath(b))), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Null when the review folder may be used; otherwise why not (it lies inside a Windows or system location, directly or through a folder link).</summary>
+    public string? RootProblem
+    {
+        get
+        {
+            var real = ResolveLinks(_root, lastIsFile: false);
+            return ProtectedPaths.IsProtected(_root) || ProtectedPaths.IsProtected(real)
+                ? "The review folder is inside a Windows or system location. Choose another review folder in Settings; DupScout never writes there." : null;
+        }
+    }
+
+    /// <summary>True when a path recorded in the journal lies inside the review folder (the current one, or the one the operation was made with). The journal is a plain database / JSON file: a damaged or edited entry must not make DupScout move or delete a file that is not in the review folder.</summary>
+    private bool InReviewArea(string quarantinePath, string? opRoot)
+    {
+        string full; try { full = ProtectedPaths.Full(quarantinePath); } catch { return false; }
+        if (IsInside(full, _root)) return true;
+        try { return !string.IsNullOrWhiteSpace(opRoot) && IsInside(full, ProtectedPaths.Full(opRoot)); } catch { return false; }
+    }
+
+    private static bool IsInside(string path, string root) =>
+        path.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+
+    private static string Sanitize(string name)
+    {
+        foreach (var c in System.IO.Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+        return name.Length > 150 ? name[..150] : name;
+    }
+
+    // ---------------- execute ----------------
+    /// <summary>Runs a RemovalPlan the user confirmed. Every file is re-checked right before it moves (see MoveOne).</summary>
+    public OpResult Execute(RemovalPlan plan, IProgress<(int Done, int Total)>? progress = null, CancellationToken ct = default)
+    {
+        if (!plan.CanExecute) throw new InvalidOperationException(plan.Blocker ?? "The plan has nothing to move.");
+        return Execute(plan.ToQuarantinePlan(), progress, ct);
+    }
+
+    // Moves and restores run one at a time per service: two overlapping runs (a double click on "Undo", a restore started while a move is still running)
+    // could otherwise act on the same file and leave the journal saying the opposite of what is on disk.
+    // The lock is shared by every QuarantineService of the same database in this process (AppServices.ApplySettings makes a new service), and a named mutex extends it to other DupScout
+    // windows/processes on the same database: one move or restore at a time, and startup recovery can tell "crashed" from "another window is working right now".
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> Gates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _opLock;
+    /// <summary>Name of the machine-session-wide mutex held while a move or restore runs (tests use it to play "another window").</summary>
+    public string OperationLockName { get; }
+
+    private static string DbKey(Store store)
+    {
+        string p; try { p = System.IO.Path.GetFullPath(store.Database.Path); } catch { p = store.Database.Path ?? ""; }
+        return p.ToUpperInvariant();
+    }
+
+    private IDisposable EnterOperation()
+    {
+        var mutex = new Mutex(false, OperationLockName);
+        try { mutex.WaitOne(); } catch (AbandonedMutexException) { /* a process died holding it: we own it now */ }
+        return new MutexHold(mutex);
+    }
+    private sealed class MutexHold(Mutex m) : IDisposable { public void Dispose() { try { m.ReleaseMutex(); } catch { } m.Dispose(); } }
+
+    private static int _running;
+    /// <summary>True while any move or restore of this process is running (the window asks before closing then).</summary>
+    public static bool AnyOperationRunning => Volatile.Read(ref _running) > 0;
+
+    public OpResult Execute(QuarantinePlan plan, IProgress<(int Done, int Total)>? progress = null, CancellationToken ct = default)
+    {
+        lock (_opLock) { using (EnterOperation()) { Interlocked.Increment(ref _running); try { return ExecuteCore(plan, progress, ct); } finally { Interlocked.Decrement(ref _running); } } }
+    }
+
+    private OpResult ExecuteCore(QuarantinePlan plan, IProgress<(int Done, int Total)>? progress, CancellationToken ct)
+    {
+        if (RootProblem is { } rootProblem) throw new InvalidOperationException(rootProblem);       // nothing is journaled or touched when the review folder is unusable
+        long opId = InsertOp("Move", plan.Label, "Running", null);
+        var manifestDir = System.IO.Path.Combine(_root, "_manifests"); Directory.CreateDirectory(manifestDir);
+        var manifestPath = System.IO.Path.Combine(manifestDir, $"op-{opId}.json");
+        SetManifest(opId, manifestPath);
+        var items = new List<(long Id, PlannedMove M)>();
+        foreach (var m in plan.Moves) items.Add((InsertItem(opId, m.OriginalPath, m.QuarantinePath, m.Size, m.GroupLabel), m));
+        WriteManifest(opId, plan.Label, manifestPath);      // journal exists BEFORE any file is touched
+
+        int ok = 0, fail = 0, done = 0; var msgs = new List<string>(); var outcomes = new List<FileOutcome>();
+        for (int idx = 0; idx < items.Count; idx++)
+        {
+            var (id, m) = items[idx];
+            if (ct.IsCancellationRequested) { CancelRest(items, idx, outcomes, msgs); break; }
+            try { var note = MoveOne(id, m, ct); ok++; outcomes.Add(new FileOutcome(m.OriginalPath, m.QuarantinePath, OutcomeKind.Moved, "Moved to the review folder", note)); }
+            catch (OperationCanceledException) { SetItem(id, "Failed", "cancelled", null); outcomes.Add(new FileOutcome(m.OriginalPath, null, OutcomeKind.Cancelled, "Cancelled", "This file was not touched.")); CancelRest(items, idx + 1, outcomes, msgs); msgs.Add("Cancelled during " + m.OriginalPath); break; }
+            catch (Exception ex)
+            {
+                var (kind, headline, guidance) = RemovalGuidance.Describe(ex);
+                SetItem(id, "Failed", headline, null); fail++;
+                msgs.Add($"{m.OriginalPath}: {headline}"); outcomes.Add(new FileOutcome(m.OriginalPath, null, kind, headline, guidance));
+                _log.Warn($"Quarantine failed for {m.OriginalPath}: {ex}");
+            }
+            progress?.Report((++done, items.Count));
+        }
+        SetOpState(opId, fail == 0 ? "Completed" : ok == 0 ? "Failed" : "Partial");
+        WriteManifest(opId, plan.Label, manifestPath);
+        return new OpResult(opId, ok, fail, msgs, outcomes);
+    }
+
+    /// <summary>Items after a cancel were never touched: record that instead of leaving them "Pending" forever.</summary>
+    private void CancelRest(List<(long Id, PlannedMove M)> items, int from, List<FileOutcome> outcomes, List<string> msgs)
+    {
+        if (from >= items.Count) return;
+        for (int i = from; i < items.Count; i++)
+        {
+            SetItem(items[i].Id, "Failed", "cancelled before this file; not touched", null);
+            outcomes.Add(new FileOutcome(items[i].M.OriginalPath, null, OutcomeKind.Cancelled, "Cancelled before this file", "Not touched."));
+        }
+        msgs.Add($"Cancelled by user; {items.Count - from:N0} remaining file(s) untouched.");
+    }
+
+    private static bool TimesDiffer(DateTime a, DateTime b) => (a - b).Duration() > TimeSpan.FromSeconds(2);
+
+    /// <summary>Moves one file. Returns null normally, or a note for the user when the file IS in the review folder but something could not be completed.</summary>
+    private string? MoveOne(long itemId, PlannedMove m, CancellationToken ct)
+    {
+        var src = m.OriginalPath; var dst = m.QuarantinePath;
+        var srcInfo = new FileInfo(src);
+        if (!srcInfo.Exists) throw new FileNotFoundException("Source no longer exists", src);
+        if (Refusal(System.IO.Path.GetFullPath(src)) is { } block) throw new MoveRefusedException(block.Kind, block.Reason);
+        // ---- safety re-checks right before touching anything (the dialog may have been open for minutes) ----
+        if (m.ExpectedSize is long es && srcInfo.Length != es) throw new MoveRefusedException(RefusalKind.ChangedSinceScan, "the file's size changed after the scan");
+        if (m.ExpectedModifiedUtc is DateTime em && TimesDiffer(srcInfo.LastWriteTimeUtc, em)) throw new MoveRefusedException(RefusalKind.ChangedSinceScan, "the file was edited after the scan");
+        if (m.Keepers is { Count: > 0 } keepers && !keepers.Any(k => KeeperIntact(k)))
+            throw new MoveRefusedException(RefusalKind.KeeperMissing, "no other copy of it is left in its place (the copy that should stay is missing or changed)");
+        if (File.Exists(dst)) throw new IOException("Destination already exists (never overwritten)");
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dst)!);
+        var mtime = srcInfo.LastWriteTimeUtc; var ctime = srcInfo.CreationTimeUtc; long size = srcInfo.Length;
+        // "same drive" must hold for the real locations: a folder link can put a file that looks local on another drive, where a rename would be an unverified copy-and-delete done by Windows
+        bool sameVolume = m.SameVolume && SameRealVolume(src, dst);
+        var before = Hasher.Sha256Simple(src, ct);                // hash of what we are about to move
+        if (m.ExpectedSha256 != null && !string.Equals(before, m.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+            throw new MoveRefusedException(RefusalKind.ChangedSinceScan, "its content is different from what the scan saw");
+        SetItem(itemId, "Pending", null, null, before);
+        var attrs = srcInfo.Attributes;
+        if (sameVolume)
+        {
+            File.Move(src, dst, overwrite: false);                // atomic rename on the same volume
+            // From here on the file IS in the review folder. Nothing below may report it as "not touched" or "cancelled": the item is Moved (restorable) or really moved back.
+            SetItem(itemId, "Copied", null, null);
+            string? after = null; Exception? verifyError = null;
+            try { Fault("after-rename", dst); after = Hasher.Sha256Simple(dst, CancellationToken.None); }       // not cancellable: a cancel here must not strand a moved file
+            catch (Exception ex) { verifyError = ex; }
+            if (verifyError != null)
+            {
+                _log.Warn($"Moved {src}, but the content check after the move failed: {verifyError.Message}");
+                const string why = "The file was moved, but the check afterwards could not be completed (another program, for example a virus scanner, was using it). It is in the review folder and can be restored.";
+                SetItem(itemId, "Moved", why, null);
+                return why;
+            }
+            if (!string.Equals(before, after, StringComparison.Ordinal) || new FileInfo(dst).Length != size)
+            {
+                try { File.Move(dst, src, overwrite: false); }
+                catch (Exception mex)
+                {
+                    const string why2 = "The file was moved and the check afterwards found a difference, but it could not be moved back. It is in the review folder; look at it before restoring.";
+                    _log.Warn("Verification failed after move and the file could not be moved back: " + mex.Message);
+                    SetItem(itemId, "Moved", why2, null);
+                    return why2;
+                }
+                throw new IOException("Verification failed after move; file was moved back");
+            }
+            SetItem(itemId, "Verified", null, null);
+        }
+        else
+        {
+            // The copy is written under a reserved temporary name and only gets its final name after it is complete and its SHA-256 matches:
+            // a crash, a cancel or a full disk can never leave a half-written file that looks like the real one.
+            var tmp = dst + PartialSuffix;
+            CopyToTemp(src, tmp, ct, "copy-chunk");
+            try
+            {
+                Fault("copied", tmp);
+                File.SetLastWriteTimeUtc(tmp, mtime); File.SetCreationTimeUtc(tmp, ctime);
+                SetItem(itemId, "Copied", null, null);
+                srcInfo.Refresh();      // the original must not have been edited while it was being copied
+                if (!srcInfo.Exists || srcInfo.Length != size || srcInfo.LastWriteTimeUtc != mtime)
+                    throw new MoveRefusedException(RefusalKind.ChangedSinceScan, "the file changed while it was being copied; the original was left untouched");
+                var after = Hasher.Sha256Simple(tmp, ct);
+                if (!string.Equals(before, after, StringComparison.Ordinal) || new FileInfo(tmp).Length != size)
+                    throw new IOException("Hash verification failed after copy; original left untouched");
+                File.Move(tmp, dst, overwrite: false);             // verified: only now does the copy get its real name
+            }
+            catch { RemoveOwn(tmp); throw; }
+            try { File.SetAttributes(dst, attrs & KeptAttributes); } catch { /* attributes are best effort */ }
+            SetItem(itemId, "Verified", null, null);
+            if (!File.Exists(dst)) throw new IOException("Verified copy vanished; original left untouched");
+            Fault("before-source-delete", src);
+            try { DeleteIfUnchanged(src, size, mtime, before, attrs); }        // sole source removal: approved cross-volume move, copy verified above
+            catch { if (File.Exists(src)) RemoveOwn(dst); throw; }              // the original is still in place (changed, locked, being written): leave no stray copy behind
+        }
+        SetItem(itemId, "Moved", null, null);
+        return null;
+    }
+
+    /// <summary>Suffix of the temporary name a copy has until it is complete and verified. Never the name of a finished file.</summary>
+    public const string PartialSuffix = ".dupscout-partial";
+    private const FileAttributes KeptAttributes = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.Archive | FileAttributes.NotContentIndexed | FileAttributes.Temporary;
+
+    /// <summary>
+    /// Test hook: called at named points of a copy ("copy-chunk", "copied", "after-rename", "before-source-delete", "restore-chunk", "restore-copied") with the file concerned. Null in production.
+    /// A test that blocks inside it freezes the operation exactly where a crash would stop it; one that throws simulates a failing disk.
+    /// </summary>
+    public Action<string, string>? FaultInjection { get; set; }
+    private void Fault(string point, string path) => FaultInjection?.Invoke(point, path);
+
+    /// <summary>
+    /// Copies <paramref name="src"/> to the new file <paramref name="tmp"/> in 1 MB chunks that honour cancellation. The temporary file is created with CreateNew (an existing file is
+    /// never touched) and removed again when anything goes wrong while it is being written.
+    /// </summary>
+    private void CopyToTemp(string src, string tmp, CancellationToken ct, string chunkPoint)
+    {
+        bool created = false;
+        try
+        {
+            using var s = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var d = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            created = true;
+            var buf = new byte[1 << 20]; int n;
+            while ((n = s.Read(buf, 0, buf.Length)) > 0)
+            {
+                d.Write(buf, 0, n);
+                Fault(chunkPoint, tmp);
+                ct.ThrowIfCancellationRequested();
+            }
+            d.Flush(true);
+        }
+        catch { if (created) RemoveOwn(tmp); throw; }
+    }
+
+    private const long GuardHashLimit = 64L << 20;
+
+    /// <summary>
+    /// The only removal of a user's file (the source of an approved cross-drive move, or our review copy after a restore). The file is opened first with FileShare.Read|Delete: that FAILS while any
+    /// other program still has it open for writing (so late bytes of a live writer cannot be lost: NTFS updates size and time lazily while a writer holds a handle), and nobody can start writing while
+    /// we hold it. Through that handle the length (and, up to 64 MB, the SHA-256) must still be what was verified; only then is the file deleted.
+    /// Throws IOException when it is in use, MoveRefusedException when it changed; the file is untouched in both cases.
+    /// </summary>
+    private static void DeleteIfUnchanged(string path, long size, DateTime mtimeUtc, string sha256, FileAttributes attrs)
+    {
+        using var guard = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        var fi = new FileInfo(path);
+        if (!fi.Exists || fi.Length != size || guard.Length != size || fi.LastWriteTimeUtc != mtimeUtc)
+            throw new MoveRefusedException(RefusalKind.ChangedSinceScan, "the file changed after it was copied; the original was left untouched");
+        if (size <= GuardHashLimit)
+        {
+            var h = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(guard));
+            if (!string.Equals(h, sha256, StringComparison.OrdinalIgnoreCase))
+                throw new MoveRefusedException(RefusalKind.ChangedSinceScan, "the file's content changed after it was copied; the original was left untouched");
+        }
+        bool readOnly = (attrs & FileAttributes.ReadOnly) != 0;
+        if (readOnly) File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);       // the user approved the move; the verified copy keeps the read-only flag
+        try { File.Delete(path); }
+        catch { if (readOnly) { try { File.SetAttributes(path, attrs); } catch { } } throw; }
+    }
+
+    private static bool KeeperIntact(KeeperRef k)
+    {
+        try
+        {
+            var fi = new FileInfo(k.Path);
+            if (!fi.Exists) return false;
+            if (k.Size is long s && fi.Length != s) return false;
+            if (k.ModifiedUtc is DateTime t && TimesDiffer(fi.LastWriteTimeUtc, t)) return false;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Removes only a file this application itself wrote as an unfinished or rejected copy: a temporary file with the reserved suffix, or a copy inside the review folder.
+    /// Anything else is refused. This is the one place that cleans up our own temporary files.
+    /// </summary>
+    private void RemoveOwn(string path)
+    {
+        try
+        {
+            var full = System.IO.Path.GetFullPath(path);
+            if (!File.Exists(full)) return;
+            if (!full.EndsWith(PartialSuffix, StringComparison.OrdinalIgnoreCase) && !IsInside(full, _root)) { _log.Warn("Refused to remove a file that is not ours: " + full); return; }
+            var a = File.GetAttributes(full);
+            if ((a & FileAttributes.ReadOnly) != 0) File.SetAttributes(full, a & ~FileAttributes.ReadOnly);
+            File.Delete(full);
+        }
+        catch (Exception ex) { _log.Warn("Could not remove our own temporary copy: " + ex.Message); }
+    }
+
+    // ---------------- restore ----------------
+    /// <summary>
+    /// Restores items of an operation (or a subset) to their original locations, or into <paramref name="alternateFolder"/> when given
+    /// (for example when the original folder or drive is gone). Never overwrites: collisions get a "(restored N)" suffix.
+    /// </summary>
+    public OpResult Restore(long opId, IReadOnlyCollection<long>? onlyItemIds = null, CancellationToken ct = default, string? alternateFolder = null)
+    {
+        lock (_opLock) { using (EnterOperation()) { Interlocked.Increment(ref _running); try { return RestoreCore(opId, onlyItemIds, ct, alternateFolder); } finally { Interlocked.Decrement(ref _running); } } }
+    }
+
+    private OpResult RestoreCore(long opId, IReadOnlyCollection<long>? onlyItemIds, CancellationToken ct, string? alternateFolder)
+    {
+        var items = GetItems(opId).Where(i => i.State == "Moved" && (onlyItemIds == null || onlyItemIds.Contains(i.Id))).ToList();
+        if (items.Count == 0) return new OpResult(0, 0, 0, Array.Empty<string>());        // already restored (or nothing selected): no journal entry for a restore that did nothing
+        var opRoot = ListOps().FirstOrDefault(o => o.Id == opId)?.Root;
+        long restoreOp = InsertOp("Restore", $"Restore of operation {opId}", "Running", opId);
+        int ok = 0, fail = 0; var msgs = new List<string>(); var outcomes = new List<FileOutcome>();
+        foreach (var it in items)
+        {
+            if (ct.IsCancellationRequested) break;
+            try
+            {
+                if (!File.Exists(it.QuarantinePath)) throw new FileNotFoundException("Quarantined file is missing", it.QuarantinePath);
+                if (!InReviewArea(it.QuarantinePath, opRoot)) throw new UnauthorizedAccessException("The saved location of this file is outside the review folder, so it was not touched (the journal may have been edited or damaged).");
+                string wanted;
+                if (alternateFolder == null)
+                {
+                    if (ProtectedPaths.IsProtected(it.OriginalPath)) throw new UnauthorizedAccessException("Original location is protected; restore manually");
+                    wanted = it.OriginalPath;
+                }
+                else
+                {
+                    wanted = System.IO.Path.Combine(alternateFolder, System.IO.Path.GetFileName(it.OriginalPath));
+                    if (ProtectedPaths.RemovalBlockReason(wanted, new[] { _root }) is { } why) throw new UnauthorizedAccessException("The chosen folder is not allowed: " + why);
+                }
+                var realWanted = ResolveLinks(System.IO.Path.GetFullPath(wanted));
+                if (!string.Equals(realWanted, System.IO.Path.GetFullPath(wanted), StringComparison.OrdinalIgnoreCase) && ProtectedPaths.RemovalBlockReason(realWanted, new[] { _root }) is { } linkWhy)
+                    throw new UnauthorizedAccessException("A folder link on the restore path leads into a protected place: " + linkWhy);
+                var target = UniqueRestorePath(wanted);
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(target)!);
+                bool same = string.Equals(System.IO.Path.GetPathRoot(it.QuarantinePath), System.IO.Path.GetPathRoot(target), StringComparison.OrdinalIgnoreCase) && SameRealVolume(it.QuarantinePath, target);
+                var mtime = File.GetLastWriteTimeUtc(it.QuarantinePath); var ctime = File.GetCreationTimeUtc(it.QuarantinePath); var attrs = File.GetAttributes(it.QuarantinePath);
+                // What is in the review folder NOW is what gets restored: the file may have been edited there in Explorer (rotated, renamed content, ...).
+                // The journal hash only tells us whether that happened, so the user can be told; it never blocks the restore, and nothing is lost either way.
+                var current = Hasher.Sha256Simple(it.QuarantinePath, ct);
+                bool edited = it.Sha256 != null && !string.Equals(current, it.Sha256, StringComparison.OrdinalIgnoreCase);
+                string? leftover = null;
+                if (same) File.Move(it.QuarantinePath, target, overwrite: false);       // atomic rename: content cannot change
+                else
+                {
+                    // copy under a reserved temporary name, verify, rename: a crash leaves the review copy intact and no half-written file at the original place
+                    // short fixed-length name in the target's own folder (never longer than the target name itself, so it fits wherever the target fits); startup sweeps leftovers of a crash
+                    var tmp = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(target)!, "~" + Guid.NewGuid().ToString("N")[..8] + PartialSuffix);
+                    CopyToTemp(it.QuarantinePath, tmp, ct, "restore-chunk");
+                    try
+                    {
+                        Fault("restore-copied", tmp);
+                        File.SetLastWriteTimeUtc(tmp, mtime); File.SetCreationTimeUtc(tmp, ctime);
+                        if (!string.Equals(Hasher.Sha256Simple(tmp, ct), current, StringComparison.Ordinal))
+                            throw new IOException("Hash verification failed after the restore copy; the copy in the review folder was kept");
+                        File.Move(tmp, target, overwrite: false);
+                    }
+                    catch { RemoveOwn(tmp); throw; }
+                    try { File.SetAttributes(target, attrs & KeptAttributes); } catch { /* best effort */ }
+                    // the restored copy is complete and verified, so the item IS restored. The review copy is only removed when it is still exactly what was copied (nobody is writing to it);
+                    // otherwise it stays in the review folder, harmless, and the user is told.
+                    try { DeleteIfUnchanged(it.QuarantinePath, new FileInfo(it.QuarantinePath).Length, mtime, current, attrs); }
+                    catch (Exception dex) when (dex is IOException or UnauthorizedAccessException or MoveRefusedException)
+                    {
+                        _log.Warn("Restored, but did not remove the review copy: " + dex.Message);
+                        leftover = "The file was put back, but the copy in the review folder was left there because it is in use or was changed while it was being restored.";
+                    }
+                }
+                SetItem(it.Id, "Restored", edited ? "the file was changed in the review folder after it was moved; the changed version was restored" : leftover, target);
+                ok++; outcomes.Add(new FileOutcome(it.OriginalPath, target, OutcomeKind.Moved, edited ? "Restored (it had been changed in the review folder)" : "Restored",
+                    edited ? "The file was edited in the review folder after DupScout moved it. The edited version was put back, not the version that was moved." + (leftover == null ? "" : " " + leftover) : leftover));
+            }
+            catch (Exception ex)
+            {
+                var (kind, headline, guidance) = RemovalGuidance.Describe(ex);
+                if (ex is FileNotFoundException) { headline = "The file is no longer in the review folder"; guidance = "It may have been removed from the review folder in Explorer. There is nothing left to restore."; }
+                else if (ex is DirectoryNotFoundException) { headline = "The original folder or drive is not available"; guidance = "Reconnect the drive, or choose another folder to put the file back into. It is still safe in the review folder."; }
+                SetItem(it.Id, "RestoreFailed", ex.Message, null, keepState: "Moved"); fail++;
+                msgs.Add($"{it.OriginalPath}: {headline}"); outcomes.Add(new FileOutcome(it.OriginalPath, null, kind == OutcomeKind.Cancelled ? kind : OutcomeKind.Failed, headline, guidance));
+            }
+        }
+        SetOpState(restoreOp, fail == 0 ? "Completed" : ok == 0 ? "Failed" : "Partial");
+        var manifestPath = GetOpManifest(opId);
+        if (manifestPath != null) WriteManifest(opId, null, manifestPath);
+        return new OpResult(restoreOp, ok, fail, msgs, outcomes);
+    }
+
+    /// <summary>
+    /// Read-only preview of where each item would go and what is in the way (name taken, folder gone, drive missing...).
+    /// Items are laid out in order, so two files with the same name get distinct targets.
+    /// </summary>
+    public List<RestoreTarget> PreviewRestore(IEnumerable<QuarantineItem> items, string? alternateFolder = null)
+    {
+        var l = new List<RestoreTarget>(); var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var it in items)
+        {
+            if (!File.Exists(it.QuarantinePath)) { l.Add(new(it, it.OriginalPath, RestoreIssue.SourceMissing, "No longer in the review folder (it was removed there), so it cannot be restored.")); continue; }
+            string wanted = alternateFolder == null ? it.OriginalPath : System.IO.Path.Combine(alternateFolder, System.IO.Path.GetFileName(it.OriginalPath));
+            var dir = System.IO.Path.GetDirectoryName(wanted) ?? "";
+            if (alternateFolder == null ? ProtectedPaths.IsProtected(wanted) : ProtectedPaths.RemovalBlockReason(wanted, new[] { _root }) != null)
+            { l.Add(new(it, wanted, RestoreIssue.Protected, "The original place is a protected Windows location. Choose another folder.")); continue; }
+            var root = System.IO.Path.GetPathRoot(wanted);
+            if (!string.IsNullOrEmpty(root) && !Directory.Exists(root)) { l.Add(new(it, wanted, RestoreIssue.DriveMissing, $"The drive {root.TrimEnd((char)92)} is not connected. Reconnect it, or choose another folder.")); continue; }
+            var target = wanted; bool renamed = false;
+            for (int i = 1; File.Exists(target) || claimed.Contains(target); i++)
+            {
+                renamed = true;
+                target = System.IO.Path.Combine(dir, $"{System.IO.Path.GetFileNameWithoutExtension(wanted)} (restored {i}){System.IO.Path.GetExtension(wanted)}");
+            }
+            claimed.Add(target);
+            if (renamed) l.Add(new(it, target, RestoreIssue.NameTaken, "A file with this name is already there. Yours is restored next to it as \"" + System.IO.Path.GetFileName(target) + "\"; nothing is overwritten."));
+            else if (!Directory.Exists(dir)) l.Add(new(it, target, RestoreIssue.FolderWillBeCreated, "The original folder no longer exists. It will be created again."));
+            else l.Add(new(it, target, RestoreIssue.None, ""));
+        }
+        return l;
+    }
+
+    private static string UniqueRestorePath(string original)
+    {
+        if (!File.Exists(original)) return original;
+        var dir = System.IO.Path.GetDirectoryName(original)!; var name = System.IO.Path.GetFileNameWithoutExtension(original); var ext = System.IO.Path.GetExtension(original);
+        for (int i = 1; ; i++) { var p = System.IO.Path.Combine(dir, $"{name} (restored {i}){ext}"); if (!File.Exists(p)) return p; }
+    }
+
+    // ---------------- recovery ----------------
+    /// <summary>Call at startup: reconciles operations interrupted by a crash (state Running) from what is actually on disk.</summary>
+    public int RecoverInterrupted()
+    {
+        // Another DupScout window (or a move/restore of this process) that is working right now owns every "Running" operation: nothing is crashed, so nothing may be "recovered".
+        if (!Monitor.TryEnter(_opLock)) return 0;
+        try
+        {
+            using var mutex = new Mutex(false, OperationLockName);
+            bool owned;
+            try { owned = mutex.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }        // abandoned = the process that held it died: that IS a crash
+            if (!owned) return 0;
+            try { return RecoverCore(); }
+            finally { try { mutex.ReleaseMutex(); } catch { } }
+        }
+        finally { Monitor.Exit(_opLock); }
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex RestoreTempName = new(@"^~[0-9a-f]{8}" + System.Text.RegularExpressions.Regex.Escape(PartialSuffix) + "$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Settles unfinished temporary copies a crash left behind: in the review folder, and (restore copies have no journal row) in the folders items were restored into or came from.
+    /// Only names that end exactly with our suffix (restore temps: the exact generated pattern) and that are older than <paramref name="minAge"/> are looked at, and a copy is only
+    /// removed when the file provably still exists elsewhere (see <see cref="SettleItemPartial"/> and <see cref="SettleRestoreTemp"/>); a copy that may be the last one is completed or kept.
+    /// Returns how many were settled (removed or completed).
+    /// </summary>
+    public int SweepStalePartials(TimeSpan? minAge = null)
+    {
+        var limit = DateTime.UtcNow - (minAge ?? TimeSpan.FromMinutes(10)); int n = 0;
+        var items = ListOps().Where(o => o.Kind == "Move").Take(50).SelectMany(o => GetItems(o.Id)).ToList();
+        void Sweep(string dir, bool inReview)
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) return;
+                foreach (var f in Directory.EnumerateFiles(dir, "*" + PartialSuffix, inReview ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly).ToList())
+                {
+                    if (!inReview && !RestoreTempName.IsMatch(System.IO.Path.GetFileName(f))) continue;
+                    if (File.GetLastWriteTimeUtc(f) > limit) continue;
+                    if (inReview)
+                    {
+                        var it = items.FirstOrDefault(i => string.Equals(System.IO.Path.GetFullPath(i.QuarantinePath + PartialSuffix), System.IO.Path.GetFullPath(f), StringComparison.OrdinalIgnoreCase));
+                        if (it == null) { _log.Warn("Kept an unfinished copy that no journal entry explains (after a power cut it can be the only copy left): " + f); continue; }
+                        if (SettleItemPartial(it)) n++;
+                    }
+                    else if (SettleRestoreTemp(f, items)) n++;
+                }
+            }
+            catch (Exception ex) { _log.Warn("Could not sweep " + dir + ": " + ex.Message); }
+        }
+        Sweep(_root, true);
+        var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var it in items.Where(i => i.State is "Moved" or "Restored" or "RestoreFailed"))
+        {
+            try { if (System.IO.Path.GetDirectoryName(it.OriginalPath) is { Length: > 0 } d1) dirs.Add(d1); if (it.RestoredPath != null && System.IO.Path.GetDirectoryName(it.RestoredPath) is { Length: > 0 } d2) dirs.Add(d2); } catch { }
+            if (dirs.Count >= 1000) break;
+        }
+        foreach (var d in dirs.Where(d => !IsInside(d + "\\", _root))) Sweep(d, false);
+        return n;
+    }
+
+    /// <summary>
+    /// The unfinished copy (<c>QuarantinePath + PartialSuffix</c>) of a move. After a power cut it can be the only copy: each drive commits its own file-system journal, so the drive of the
+    /// original may have kept the removal of the original while the review drive lost the rename that gave the verified copy its real name. The original is only ever removed after the copy's
+    /// SHA-256 equalled the journal's, so: a copy with that exact content and no original and no final copy is completed (renamed); a copy without it was never the basis of a removal and is removed;
+    /// without a journal hash it is removed only while the original is still there. Returns true when the temporary name is gone.
+    /// </summary>
+    private bool SettleItemPartial(QuarantineItem it)
+    {
+        var partial = it.QuarantinePath + PartialSuffix;
+        try
+        {
+            if (!File.Exists(partial)) return false;
+            bool original = File.Exists(it.OriginalPath), final = File.Exists(it.QuarantinePath);
+            bool complete = it.Sha256 != null && new FileInfo(partial).Length == it.Size && string.Equals(Hasher.Sha256Simple(partial), it.Sha256, StringComparison.OrdinalIgnoreCase);
+            if (complete && !original && !final)
+            {
+                File.Move(partial, it.QuarantinePath, overwrite: false);
+                SetItem(it.Id, "Moved", "recovered after interruption: the verified copy was completed in the review folder", null);
+                _log.Warn("Completed a verified copy whose rename was lost in an interruption: " + it.QuarantinePath);
+                return true;
+            }
+            if (it.Sha256 == null && !original) { _log.Warn("Kept an unfinished copy because its original is gone and the journal has no hash to check it against: " + partial); return false; }
+            RemoveOwn(partial);
+            return !File.Exists(partial);
+        }
+        catch (Exception ex) { _log.Warn("Could not settle " + partial + ": " + ex.Message); return false; }
+    }
+
+    /// <summary>
+    /// A restore temp (<c>~xxxxxxxx.dupscout-partial</c>) in a folder items came from or went back to. A restore removes the review copy only after the temp was verified and renamed, so after a
+    /// power cut the temp can be the only copy. Items of this folder whose file exists nowhere (no review copy, no restored file) and that have the temp's size are candidates: a temp with a
+    /// candidate's journal hash is put back under the original name (never over an existing file); a temp that could still be a candidate's only copy is kept; otherwise it is removed.
+    /// </summary>
+    private bool SettleRestoreTemp(string temp, IReadOnlyList<QuarantineItem> items)
+    {
+        try
+        {
+            var dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(temp));
+            long len = new FileInfo(temp).Length;
+            bool InDir(string? p) { try { return p != null && string.Equals(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(p)), dir, StringComparison.OrdinalIgnoreCase); } catch { return false; } }
+            var orphans = items.Where(i => (InDir(i.OriginalPath) || InDir(i.RestoredPath)) && i.Size == len
+                                           && !File.Exists(i.QuarantinePath) && !(i.RestoredPath != null && File.Exists(i.RestoredPath))).ToList();
+            if (orphans.Count == 0) { RemoveOwn(temp); return !File.Exists(temp); }
+            var sha = Hasher.Sha256Simple(temp);
+            var match = orphans.FirstOrDefault(i => string.Equals(i.Sha256, sha, StringComparison.OrdinalIgnoreCase));
+            if (match == null) { _log.Warn("Kept an unfinished restore copy: it may be the only copy of a file restored before an interruption: " + temp); return false; }
+            var target = UniqueRestorePath(System.IO.Path.Combine(dir!, System.IO.Path.GetFileName(match.OriginalPath)));
+            File.Move(temp, target, overwrite: false);
+            SetItem(match.Id, "Restored", "recovered after interruption: the verified restore copy was completed", target);
+            _log.Warn("Completed a restore whose rename was lost in an interruption: " + target);
+            return true;
+        }
+        catch (Exception ex) { _log.Warn("Could not settle " + temp + ": " + ex.Message); return false; }
+    }
+
+    private int RecoverCore()
+    {
+        int fixedItems = 0;
+        SweepStalePartials();
+        foreach (var op in ListOps().Where(o => o.State == "Running"))
+        {
+            foreach (var it in GetItems(op.Id).Where(i => i.State is "Pending" or "Copied" or "Verified"))
+            {
+                SettleItemPartial(it);        // an unfinished copy from the crash: removed while the original is in place, completed when it is the verified last copy, otherwise kept
+                bool src = File.Exists(it.OriginalPath), dst = File.Exists(it.QuarantinePath);
+                if (!src && dst) SetItem(it.Id, "Moved", "recovered after interruption", null);                   // move had completed
+                else if (src && !dst) SetItem(it.Id, "Failed", "interrupted before the move; original untouched", null);
+                else if (src && dst) SetItem(it.Id, "Failed", "interrupted after the copy was verified; the original was not removed and a verified copy exists in the review folder (safe to ignore)", null);
+                else SetItem(it.Id, "Failed", "neither original nor quarantined copy found", null);
+                fixedItems++;
+            }
+            SetOpState(op.Id, "Partial");
+        }
+        return fixedItems;
+    }
+
+    /// <summary>If the database was lost/corrupted, rebuilds the undo history from the JSON manifests in the review folder.</summary>
+    public int ReimportManifests()
+    {
+        var dir = System.IO.Path.Combine(_root, "_manifests");
+        if (!Directory.Exists(dir)) return 0;
+        var known = new HashSet<string>(ListOps().Select(o => o.ManifestPath ?? ""), StringComparer.OrdinalIgnoreCase);
+        int n = 0;
+        foreach (var f in Directory.EnumerateFiles(dir, "op-*.json"))
+        {
+            if (known.Contains(f)) continue;
+            try
+            {
+                var man = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(f));
+                if (man == null) continue;
+                long id = InsertOp("Move", man.Label, man.State ?? "Completed", null, man.CreatedUtc);
+                SetManifest(id, f);
+                foreach (var i in man.Items)
+                {
+                    if (!InReviewArea(i.QuarantinePath, null)) { _log.Warn($"Manifest {f}: an entry points outside the review folder and was not imported"); continue; }
+                    long iid = InsertItem(id, i.OriginalPath, i.QuarantinePath, i.Size, null);
+                    SetItem(iid, i.State, i.Error, i.RestoredPath, i.Sha256);
+                }
+                n++;
+            }
+            catch (Exception ex) { _log.Warn($"Bad manifest {f}: {ex.Message}"); }
+        }
+        return n;
+    }
+
+    // ---------------- queries ----------------
+    public List<QuarantineOp> ListOps()
+    {
+        using var c = _store.OpenRead(); using var cmd = c.CreateCommand();
+        cmd.CommandText = @"SELECT o.id,o.created_utc,o.kind,o.label,o.state,o.root,o.manifest_path,
+              (SELECT COUNT(*) FROM quarantine_items i WHERE i.op_id=o.id),
+              (SELECT COUNT(*) FROM quarantine_items i WHERE i.op_id=o.id AND i.state='Moved')
+              FROM quarantine_ops o ORDER BY o.id DESC";
+        using var r = cmd.ExecuteReader(); var l = new List<QuarantineOp>();
+        while (r.Read()) l.Add(new QuarantineOp(r.GetInt64(0), new DateTime(r.GetInt64(1), DateTimeKind.Utc), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
+            r.GetString(4), r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6), r.GetInt32(7), r.GetInt32(8)));
+        return l;
+    }
+
+    public List<QuarantineItem> GetItems(long opId)
+    {
+        using var c = _store.OpenRead(); using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT id,op_id,original_path,quarantine_path,sha256,size,state,error,restored_path FROM quarantine_items WHERE op_id=@o ORDER BY id";
+        cmd.Parameters.AddWithValue("@o", opId);
+        using var r = cmd.ExecuteReader(); var l = new List<QuarantineItem>();
+        while (r.Read()) l.Add(new QuarantineItem(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4),
+            r.IsDBNull(5) ? 0 : r.GetInt64(5), r.GetString(6), r.IsDBNull(7) ? null : r.GetString(7), r.IsDBNull(8) ? null : r.GetString(8)));
+        return l;
+    }
+
+    // ---------------- journal plumbing (short-lived connections; WAL + busy timeout) ----------------
+    private long InsertOp(string kind, string? label, string state, long? related, DateTime? created = null)
+    {
+        using var c = _store.OpenRead(); using var cmd = c.CreateCommand();
+        cmd.CommandText = "INSERT INTO quarantine_ops(created_utc,kind,label,state,root,related_op) VALUES(@t,@k,@l,@s,@r,@rel); SELECT last_insert_rowid();";
+        cmd.Parameters.AddWithValue("@t", (created ?? DateTime.UtcNow).Ticks); cmd.Parameters.AddWithValue("@k", kind);
+        cmd.Parameters.AddWithValue("@l", (object?)label ?? DBNull.Value); cmd.Parameters.AddWithValue("@s", state);
+        cmd.Parameters.AddWithValue("@r", _root); cmd.Parameters.AddWithValue("@rel", (object?)related ?? DBNull.Value);
+        return (long)cmd.ExecuteScalar()!;
+    }
+    private long InsertItem(long op, string orig, string q, long size, string? group)
+    {
+        using var c = _store.OpenRead(); using var cmd = c.CreateCommand();
+        cmd.CommandText = "INSERT INTO quarantine_items(op_id,original_path,quarantine_path,size,state,group_kind) VALUES(@o,@p,@q,@s,'Pending',@g); SELECT last_insert_rowid();";
+        cmd.Parameters.AddWithValue("@o", op); cmd.Parameters.AddWithValue("@p", orig); cmd.Parameters.AddWithValue("@q", q);
+        cmd.Parameters.AddWithValue("@s", size); cmd.Parameters.AddWithValue("@g", (object?)group ?? DBNull.Value);
+        return (long)cmd.ExecuteScalar()!;
+    }
+    private void SetItem(long id, string state, string? error, string? restored, string? sha = null, string? keepState = null)
+    {
+        using var c = _store.OpenRead(); using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE quarantine_items SET state=@s, error=@e, restored_path=COALESCE(@r,restored_path), sha256=COALESCE(@h,sha256) WHERE id=@id";
+        cmd.Parameters.AddWithValue("@s", keepState ?? state); cmd.Parameters.AddWithValue("@e", (object?)error ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@r", (object?)restored ?? DBNull.Value); cmd.Parameters.AddWithValue("@h", (object?)sha ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@id", id); cmd.ExecuteNonQuery();
+    }
+    private void SetOpState(long id, string state) => Exec("UPDATE quarantine_ops SET state=@v WHERE id=@id", ("@v", state), ("@id", id));
+    private void SetManifest(long id, string path) => Exec("UPDATE quarantine_ops SET manifest_path=@v WHERE id=@id", ("@v", path), ("@id", id));
+    private string? GetOpManifest(long id)
+    {
+        using var c = _store.OpenRead(); using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT manifest_path FROM quarantine_ops WHERE id=@i"; cmd.Parameters.AddWithValue("@i", id);
+        return cmd.ExecuteScalar() as string;
+    }
+    private void Exec(string sql, params (string, object)[] ps)
+    {
+        using var c = _store.OpenRead(); using var cmd = c.CreateCommand(); cmd.CommandText = sql;
+        foreach (var (n, v) in ps) cmd.Parameters.AddWithValue(n, v);
+        cmd.ExecuteNonQuery();
+    }
+
+    private sealed record ManifestItem(string OriginalPath, string QuarantinePath, string? Sha256, long Size, string State, string? Error, string? RestoredPath);
+    private sealed record Manifest(string? Label, string? State, DateTime CreatedUtc, List<ManifestItem> Items);
+
+    private void WriteManifest(long opId, string? label, string path)
+    {
+        var items = GetItems(opId).Select(i => new ManifestItem(i.OriginalPath, i.QuarantinePath, i.Sha256, i.Size, i.State, i.Error, i.RestoredPath)).ToList();
+        var op = ListOps().First(o => o.Id == opId);
+        var json = JsonSerializer.Serialize(new Manifest(label ?? op.Label, op.State, op.CreatedUtc, items), new JsonSerializerOptions { WriteIndented = true });
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, json);
+        File.Move(tmp, path, overwrite: true);                    // atomic manifest replace
+    }
+}

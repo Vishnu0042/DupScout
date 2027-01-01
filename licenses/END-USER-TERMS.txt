@@ -1,0 +1,30 @@
+DupScout - terms for third-party components
+
+DupScout contains components that belong to other companies. The list, with every licence text, is in
+THIRD-PARTY-NOTICES.md and the "licenses" folder installed with the program. This page states the terms
+that apply to the Microsoft and Intel files.
+
+1. Microsoft files
+   Microsoft.DiaSymReader.Native.amd64.dll, PresentationNative_cor3.dll, vcruntime140_cor3.dll,
+   wpfgfx_cor3.dll, D3DCompiler_47_cor3.dll, Microsoft.Windows.SDK.NET.dll and WinRT.Runtime.dll are
+   Microsoft software, Copyright (c) Microsoft Corporation, distributed under the Microsoft .NET Library
+   License and the Microsoft Windows SDK licence. You may use them only as part of DupScout on Windows.
+
+2. Intel files
+   OpenCV in DupScout includes Intel Integrated Performance Primitives, distributed under the Intel
+   Simplified Software License (licenses\intel-ipp-EULA.rtf).
+
+3. What you may not do with the files named in 1 and 2
+   Reverse engineer, decompile or disassemble them, except where applicable law permits it despite this
+   limitation; remove their notices; distribute them separately from DupScout; or use Microsoft's or
+   Intel's names or trademarks to suggest that they endorse DupScout.
+
+4. No warranty and limit of liability
+   Microsoft and Intel give no warranty for their files as part of DupScout and are not liable for damages
+   arising from your use of DupScout, to the extent the law allows. The files are provided "as is".
+
+5. Indemnity
+   If you redistribute these files yourself, you agree to defend and indemnify Microsoft and Intel against
+   claims arising from your distribution.
+
+Open-source components keep their own licences; nothing here limits the rights those licences give you.

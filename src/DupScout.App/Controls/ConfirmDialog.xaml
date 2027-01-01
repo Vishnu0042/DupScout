@@ -1,0 +1,41 @@
+<Window x:Class="DupScout.App.Controls.ConfirmDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Confirm" Width="640" SizeToContent="Height" MaxHeight="640" MinWidth="420"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="CanResizeWithGrip"
+        Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/DupScout;component/Controls/SharedResources.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid Margin="24,20,24,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock x:Name="TitleText" Style="{StaticResource RTitle}" TextWrapping="Wrap" />
+        <TextBlock x:Name="MessageText" Grid.Row="1" Style="{StaticResource RBody}" Margin="0,10,0,0" />
+        <Border x:Name="ListHost" Grid.Row="2" Style="{StaticResource RPane}" Margin="0,12,0,0" MaxHeight="300" Visibility="Collapsed">
+            <ListBox x:Name="Lines" BorderThickness="0" Background="Transparent"
+                     VirtualizingPanel.IsVirtualizing="True" ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                     AutomationProperties.Name="Details">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding}" FontFamily="Consolas" FontSize="12" TextWrapping="NoWrap" />
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+        <TextBlock x:Name="FootnoteText" Grid.Row="3" Style="{StaticResource RSecondary}" Margin="0,12,0,0" Visibility="Collapsed" />
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+            <Button x:Name="ConfirmButton" MinWidth="120" Margin="0,0,8,0" Click="Confirm_Click" Style="{DynamicResource AccentButtonStyle}" />
+            <Button x:Name="CancelButton" MinWidth="96" IsCancel="True" IsDefault="True" Content="Cancel" />
+        </StackPanel>
+    </Grid>
+</Window>

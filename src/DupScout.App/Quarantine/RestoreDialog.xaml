@@ -1,0 +1,67 @@
+<Window x:Class="DupScout.App.Quarantine.RestoreDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctl="clr-namespace:DupScout.App.Controls"
+        Title="Put files back" Width="780" Height="660" MinWidth="600" MinHeight="480"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource SolidBackgroundFillColorBaseBrush}"
+        AutomationProperties.Name="Put files back from the review folder">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Margin="28,24,28,0">
+            <TextBlock x:Name="TitleText" Style="{StaticResource TitleText}" />
+            <TextBlock x:Name="SubtitleText" Style="{StaticResource BodySecondary}" Margin="0,4,0,0"
+                       Text="Files are moved back and checked against the original. Nothing is ever overwritten: if a name is taken, your file gets a &quot;(restored N)&quot; suffix." />
+
+            <ctl:InfoBarControl x:Name="WarnBar" Severity="Caution" Margin="0,14,0,0" Visibility="Collapsed" />
+
+            <TextBlock Text="Where should they go?" Style="{StaticResource SubtitleText}" Margin="0,18,0,8" />
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="12" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                <RadioButton x:Name="OriginalChoice" GroupName="where" Style="{StaticResource ChoiceCard}" IsChecked="True" Checked="Where_Changed" AutomationProperties.Name="Back where they came from">
+                    <StackPanel>
+                        <TextBlock Text="Back where they came from" Style="{StaticResource BodyStrong}" />
+                        <TextBlock Text="Each file returns to its original folder. A missing folder is created again." Style="{StaticResource Caption}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="OtherChoice" Grid.Column="2" GroupName="where" Style="{StaticResource ChoiceCard}" Checked="Where_Changed" AutomationProperties.Name="Into a folder I choose">
+                    <StackPanel>
+                        <TextBlock Text="Into a folder I choose" Style="{StaticResource BodyStrong}" />
+                        <TextBlock x:Name="OtherText" Text="Use this if the original folder or drive is gone." Style="{StaticResource Caption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
+                        <Button Content="Choose folder..." Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,8,0,0" Click="ChooseFolder_Click" AutomationProperties.Name="Choose the folder to restore into" />
+                    </StackPanel>
+                </RadioButton>
+            </Grid>
+            <TextBlock x:Name="ListHeader" Style="{StaticResource SubtitleText}" Margin="0,18,0,8" />
+        </StackPanel>
+
+        <ListBox x:Name="Rows" Grid.Row="1" Margin="28,0,28,0" BorderThickness="0" Background="Transparent" ItemContainerStyle="{StaticResource ListRow}"
+                 Focusable="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Where each file will go">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <Grid MinHeight="46" AutomationProperties.Name="{Binding Automation}">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" Style="{StaticResource BodyStrong}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding Target}" Style="{StaticResource MonoText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Target}" />
+                            <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}" Margin="0,2,0,0" Visibility="{Binding HasNote, Converter={StaticResource DsBoolToVis}}" />
+                        </StackPanel>
+                        <ctl:Badge Grid.Column="1" Kind="{Binding BadgeKind}" Content="{Binding BadgeText}" VerticalAlignment="Center" />
+                    </Grid>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+
+        <Border Grid.Row="2" Background="{DynamicResource LayerFillColorDefaultBrush}" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" Padding="28,14">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="ConfirmButton" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="Confirm_Click" />
+                <Button x:Name="CancelButton" Style="{StaticResource SecondaryButton}" MinWidth="96" Content="Cancel" IsCancel="True" IsDefault="True" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

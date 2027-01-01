@@ -1,0 +1,60 @@
+<Window x:Class="DupScout.App.Pages.WelcomeWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Welcome to DupScout" Width="680" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        AutomationProperties.Name="Welcome to DupScout">
+    <Window.Resources>
+        <Style x:Key="WelcomeIcon" TargetType="Grid">
+            <Setter Property="Width" Value="44" />
+            <Setter Property="Height" Value="44" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+        </Style>
+    </Window.Resources>
+    <StackPanel Margin="40,36,40,32">
+        <Border Width="52" Height="52" CornerRadius="14" HorizontalAlignment="Left" Background="{DynamicResource AccentFillColorDefaultBrush}">
+            <TextBlock Text="&#xE721;" Style="{StaticResource IconText}" FontSize="26" Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+        </Border>
+        <TextBlock Text="Welcome to DupScout" FontSize="30" FontWeight="SemiBold" Margin="0,18,0,0" AutomationProperties.HeadingLevel="Level1" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+        <TextBlock Style="{StaticResource BodySecondary}" Margin="0,6,0,26"
+                   Text="Find files that waste space: exact copies, and photos, videos, documents and music that are nearly the same." />
+
+        <Grid Margin="0,0,0,18">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="60" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+            <Grid Style="{StaticResource WelcomeIcon}">
+                <Ellipse Fill="{DynamicResource AccentFillColorDefaultBrush}" Opacity="0.12" />
+                <TextBlock Text="&#xE839;" Style="{StaticResource IconText}" FontSize="20" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+            </Grid>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock Text="Everything stays on this computer" Style="{StaticResource SubtitleText}" />
+                <TextBlock Style="{StaticResource BodySecondary}" Margin="0,2,0,0" FontSize="13"
+                           Text="DupScout works fully offline. It has no accounts, no cloud and no telemetry. Your files and results never leave this PC." />
+            </StackPanel>
+        </Grid>
+        <Grid Margin="0,0,0,18">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="60" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+            <Grid Style="{StaticResource WelcomeIcon}">
+                <Ellipse Fill="{DynamicResource SystemFillColorSuccessBrush}" Opacity="0.14" />
+                <TextBlock Text="&#xE73E;" Style="{StaticResource IconText}" FontSize="20" Foreground="{DynamicResource SystemFillColorSuccessBrush}" />
+            </Grid>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock Text="Your files are safe" Style="{StaticResource SubtitleText}" />
+                <TextBlock Style="{StaticResource BodySecondary}" Margin="0,2,0,0" FontSize="13"
+                           Text="This app never deletes files. Scanning only reads them. You choose which copies to move to a review folder, and everything can be restored with one click." />
+            </StackPanel>
+        </Grid>
+        <Grid Margin="0,0,0,28">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="60" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+            <Grid Style="{StaticResource WelcomeIcon}">
+                <Ellipse Fill="{DynamicResource AccentFillColorDefaultBrush}" Opacity="0.12" />
+                <TextBlock Text="&#xE8FD;" Style="{StaticResource IconText}" FontSize="20" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
+            </Grid>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock Text="How it works" Style="{StaticResource SubtitleText}" />
+                <TextBlock Style="{StaticResource BodySecondary}" Margin="0,2,0,0" FontSize="13"
+                           Text="1. Pick folders.   2. Choose what to find.   3. Review the groups it finds and move the copies you do not need to the review folder." />
+            </StackPanel>
+        </Grid>
+        <Button Content="Get started" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Right" Padding="32,10" FontSize="15" IsDefault="True" Click="Start_Click" AutomationProperties.Name="Get started" />
+    </StackPanel>
+</Window>

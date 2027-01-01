@@ -1,0 +1,14 @@
+bin/
+obj/
+dist/
+*.user
+.vs/
+.claude/
+onnxruntime_profile_*.json
+TestResults/
+data/
+*.log
+*.trx
+*.tmp
+*.bundle
+release-archive/

@@ -1,0 +1,390 @@
+<UserControl x:Class="DupScout.App.Photos.PhotosPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="clr-namespace:DupScout.App.Controls"
+             xmlns:local="clr-namespace:DupScout.App.Photos"
+             Focusable="False" AutomationProperties.Name="Photos">
+    <UserControl.Resources>
+        <!-- filter chip: a toggle pill; accent when on -->
+        <Style x:Key="FilterChip" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="Padding" Value="12,3" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource RoundedFocus}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" CornerRadius="15" BorderThickness="1" Padding="{TemplateBinding Padding}" MinHeight="{TemplateBinding MinHeight}"
+                                Background="{DynamicResource ControlFillColorDefaultBrush}" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" /></Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5" /></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="FilterCombo" TargetType="ComboBox">
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Margin" Value="0,0,8,6" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid x:Name="Root" MaxWidth="1400" Margin="28,20,28,14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />   <!-- header -->
+            <RowDefinition Height="Auto" />   <!-- "looks alike is not a duplicate" -->
+            <RowDefinition Height="Auto" />   <!-- indexing strip -->
+            <RowDefinition Height="Auto" />   <!-- sections -->
+            <RowDefinition Height="*" />      <!-- content -->
+            <RowDefinition Height="Auto" />   <!-- selection bar -->
+        </Grid.RowDefinitions>
+
+        <ctl:PageHeader x:Name="Head" Grid.Row="0" Title="Photos" Description="Browse, search and organise your pictures on this computer. They are only read, never changed, and nothing is uploaded.">
+            <ctl:PageHeader.Actions>
+                <StackPanel Orientation="Horizontal">
+                    <Button x:Name="HeaderIndexBtn" Style="{StaticResource PrimaryButton}" Click="IndexToggle_Click" Padding="18,7" AutomationProperties.Name="Analyse photos">
+                        <StackPanel Orientation="Horizontal"><TextBlock x:Name="HeaderIndexGlyph" Text="&#xE9D9;" Style="{StaticResource IconText}" Margin="0,0,8,0" Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" /><TextBlock x:Name="HeaderIndexText" Text="Analyse photos" /></StackPanel>
+                    </Button>
+                </StackPanel>
+            </ctl:PageHeader.Actions>
+        </ctl:PageHeader>
+
+        <!-- the rule, always visible -->
+        <Border x:Name="RuleBanner" Grid.Row="1" Style="{StaticResource Surface}" Padding="14,9" Margin="0,0,0,12" Background="{DynamicResource SystemFillColorAttentionBackgroundBrush}">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <TextBlock Text="&#xE946;" Style="{StaticResource IconText}" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Margin="0,0,12,0" VerticalAlignment="Top" />
+                <TextBlock Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+                    <Run Text="Looks alike is not the same as duplicate." FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <Run x:Name="RuleDetail" Text="Everything on this page is a best guess from AI models: it never decides that two photos are the same file and nothing here is ever suggested for removal." />
+                </TextBlock>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center">
+                    <Button Style="{StaticResource LinkButton}" Content="Find real duplicates" Click="NewScan_Click" AutomationProperties.Name="Open Scan to find real duplicates" />
+                    <Button Style="{StaticResource LinkButton}" Content="Open Results" Margin="12,0,0,0" Click="OpenResults_Click" AutomationProperties.Name="Open the confirmed duplicate results" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- compact indexing status (visible from every section while it runs) -->
+        <Border x:Name="IndexStrip" Grid.Row="2" Style="{StaticResource Surface}" Padding="14,10" Margin="0,0,0,12" Visibility="Collapsed">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock x:Name="StripText" Style="{StaticResource BodyStrong}" AutomationProperties.LiveSetting="Polite" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="StripSub" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" Margin="0,2,0,6" />
+                    <ProgressBar x:Name="StripBar" Style="{StaticResource BarProgress}" Height="6" AutomationProperties.Name="Analysis progress" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center">
+                    <Button x:Name="StripDetails" Style="{StaticResource LinkButton}" Content="Details" Click="StripDetails_Click" />
+                    <Button x:Name="StripStop" Style="{StaticResource SecondaryButton}" Content="Stop" Margin="10,0,0,0" Click="IndexToggle_Click" AutomationProperties.Name="Stop analysing" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- sections -->
+        <Grid x:Name="SegRow" Grid.Row="3" Margin="0,0,0,12">
+            <Border Style="{StaticResource SegmentedHost}" HorizontalAlignment="Left">
+                <StackPanel Orientation="Horizontal" x:Name="SegHost">
+                    <RadioButton x:Name="SegBrowse" GroupName="photosec" Style="{StaticResource SegmentedItem}" Content="Browse" Tag="Browse" Checked="Section_Checked" AutomationProperties.Name="Browse by kind, people and pets" />
+                    <RadioButton x:Name="SegSearch" GroupName="photosec" Style="{StaticResource SegmentedItem}" Content="Search" Tag="Search" Checked="Section_Checked" AutomationProperties.Name="Search by description" />
+                    <RadioButton x:Name="SegSimilar" GroupName="photosec" Style="{StaticResource SegmentedItem}" Content="Similar" Tag="Similar" Checked="Section_Checked" AutomationProperties.Name="Photos that look alike" />
+                    <RadioButton x:Name="SegPeople" GroupName="photosec" Style="{StaticResource SegmentedItem}" Content="People and pets" Tag="People" Checked="Section_Checked" AutomationProperties.Name="People and pets" />
+                    <RadioButton x:Name="SegAlbums" GroupName="photosec" Style="{StaticResource SegmentedItem}" Content="Albums" Tag="Albums" Checked="Section_Checked" AutomationProperties.Name="Albums and labels" />
+                    <RadioButton x:Name="SegLibrary" GroupName="photosec" Style="{StaticResource SegmentedItem}" Content="Library" Tag="Library" Margin="0" Checked="Section_Checked" AutomationProperties.Name="Library: folders and analysis" />
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <Grid Grid.Row="4">
+            <!-- =================== BROWSE and SEARCH (one grid, two ways in) =================== -->
+            <Grid x:Name="LibraryView">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <StackPanel x:Name="SearchRow" Grid.Row="0" Margin="0,0,0,10" Visibility="Collapsed">
+                    <ctl:SearchBox x:Name="QueryBox" Placeholder="Describe the photo, for example: a dog on a beach" FontSize="15" MinHeight="40" TextChanged="Query_TextChanged" KeyDown="Query_KeyDown"
+                                   AutomationProperties.Name="Describe the photos you want to find" />
+                    <TextBlock Style="{StaticResource Caption}" Margin="2,6,0,0" x:Name="SearchHint" TextWrapping="Wrap"
+                               Text="Best guesses, not exact. Photos are listed by how well they seem to fit your words; the AI can be wrong. Short English descriptions work best." />
+                    <WrapPanel x:Name="ExampleChips" Margin="0,8,0,0" />
+                </StackPanel>
+                <WrapPanel x:Name="KindChips" Grid.Row="1" Margin="0,0,0,2" />
+                <WrapPanel x:Name="FilterRow" Grid.Row="2">
+                    <ComboBox x:Name="FolderBox" Visibility="Collapsed" Style="{StaticResource FilterCombo}" MinWidth="190" MaxWidth="260" SelectionChanged="Filter_Changed" AutomationProperties.Name="Filter by folder" />
+                    <ComboBox x:Name="DateBox" Style="{StaticResource FilterCombo}" MinWidth="130" SelectionChanged="Filter_Changed" AutomationProperties.Name="Filter by date" />
+                    <ComboBox x:Name="SizeBox" Style="{StaticResource FilterCombo}" MinWidth="120" SelectionChanged="Filter_Changed" AutomationProperties.Name="Filter by file size" />
+                    <ComboBox x:Name="QualityBox" Style="{StaticResource FilterCombo}" MinWidth="130" SelectionChanged="Filter_Changed" AutomationProperties.Name="Filter by technical quality: blurry, too dark, over-exposed" />
+                    <ToggleButton x:Name="PeopleChip" Style="{StaticResource FilterChip}" Margin="0,0,6,6" Content="Has people" Click="Filter_Changed" AutomationProperties.Name="Only photos with people" />
+                    <ToggleButton x:Name="PetChip" Style="{StaticResource FilterChip}" Margin="0,0,14,6" Content="Has a pet" Click="Filter_Changed" AutomationProperties.Name="Only photos with a pet or animal" />
+                    <ctl:SearchBox x:Name="NameBox" Placeholder="File name" Width="170" MinHeight="32" Margin="0,0,8,6" TextChanged="NameBox_TextChanged" AutomationProperties.Name="Filter by file name" />
+                </WrapPanel>
+                <Border x:Name="QualityNote" Grid.Row="3" Margin="0,0,0,8" Padding="12,8" CornerRadius="8" Visibility="Collapsed" Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                    <DockPanel>
+                        <Button x:Name="QualityMeasureBtn" DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Content="Measure now" Click="MeasureQuality_Click" Margin="14,0,0,0" VerticalAlignment="Center" ToolTip="Reads each photo not measured yet once, on this computer. No download, nothing is changed." AutomationProperties.Name="Measure now (sharpness and exposure)" />
+                        <TextBlock x:Name="QualityNoteText" Style="{StaticResource BodySecondary}" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+                    </DockPanel>
+                </Border>
+                <DockPanel x:Name="CountRow" Grid.Row="4" Margin="0,0,0,8">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button x:Name="ClearFilters" Style="{StaticResource LinkButton}" Content="Clear filters" Click="ClearFilters_Click" Visibility="Collapsed" Margin="0,0,14,0" />
+                        <ComboBox x:Name="SortBox" MinHeight="32" MinWidth="150" VerticalContentAlignment="Center" SelectionChanged="Sort_Changed" AutomationProperties.Name="Sort photos" />
+                        <StackPanel Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="&#xEB9F;" Style="{StaticResource IconText}" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,6,0" />
+                            <Slider x:Name="TileSlider" Minimum="100" Maximum="260" Value="150" Width="100" VerticalAlignment="Center" ValueChanged="TileSlider_Changed" AutomationProperties.Name="Thumbnail size" />
+                            <TextBlock Text="&#xEB9F;" Style="{StaticResource IconText}" FontSize="17" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="6,0,0,0" />
+                        </StackPanel>
+                    </StackPanel>
+                    <TextBlock x:Name="CountText" Style="{StaticResource BodySecondary}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" TextTrimming="CharacterEllipsis" />
+                </DockPanel>
+                <Grid Grid.Row="5">
+                    <local:PhotoGrid x:Name="LibGrid" />
+                    <ctl:EmptyState x:Name="LibEmpty" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
+            </Grid>
+
+            <!-- =================== SIMILAR =================== -->
+            <Grid x:Name="SimilarView" Visibility="Collapsed">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="280" /><ColumnDefinition Width="20" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                <ScrollViewer Style="{StaticResource PageScroll}" VerticalScrollBarVisibility="Auto" VerticalAlignment="Top">
+                <Border Style="{StaticResource Card}" VerticalAlignment="Top">
+                    <StackPanel>
+                        <TextBlock Text="Start from this photo" Style="{StaticResource SectionTitle}" />
+                        <Border x:Name="QueryFrame" Height="210" Margin="0,10,0,10" CornerRadius="8" ClipToBounds="True" Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                            <ctl:ThumbnailImage x:Name="QueryThumb" Category="Image" DecodeWidth="520" />
+                        </Border>
+                        <TextBlock x:Name="QueryName" Style="{StaticResource BodyStrong}" TextTrimming="CharacterEllipsis" Text="No photo chosen yet" />
+                        <TextBlock x:Name="QueryFolder" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" Margin="0,0,0,12" />
+                        <Button Style="{StaticResource PrimaryButton}" Content="Choose a photo..." Click="ChoosePhoto_Click" HorizontalAlignment="Stretch" AutomationProperties.Name="Choose a photo to compare" />
+                        <Button x:Name="UseSelectedBtn" Style="{StaticResource SecondaryButton}" Content="Use the selected photo" Click="UseSelected_Click" HorizontalAlignment="Stretch" Margin="0,8,0,0" AutomationProperties.Name="Use the ticked photo as the starting point" />
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,12,0,0" Text="Tip: in Browse, right-click any photo and choose Find similar photos." TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+                </ScrollViewer>
+                <Grid Grid.Column="2">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <Border Style="{StaticResource Surface}" Padding="14,10" Margin="0,0,0,10">
+                        <TextBlock TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+                            <Run Text="These photos look alike, they are not confirmed copies." FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <Run Text="Two different shots of the same place can be 'very similar'. To find real duplicates, run a scan and review the results." />
+                        </TextBlock>
+                    </Border>
+                    <WrapPanel x:Name="SimChips" Grid.Row="1" Margin="0,0,0,4" />
+                    <Grid Grid.Row="2">
+                        <local:PhotoGrid x:Name="SimGrid" />
+                        <ctl:EmptyState x:Name="SimEmpty" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                </Grid>
+            </Grid>
+
+            <!-- =================== PEOPLE AND PETS =================== -->
+            <Grid x:Name="PeopleView" Visibility="Collapsed">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition x:Name="SideGap" Width="0" /><ColumnDefinition x:Name="SideCol" Width="0" /></Grid.ColumnDefinitions>
+                <Grid x:Name="PeopleLeft">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <Grid x:Name="PeopleChips" Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <WrapPanel>
+                        <ToggleButton x:Name="PplWho" Style="{StaticResource FilterChip}" Content="Recognised people" Click="PeopleFilter_Click" Tag="who" AutomationProperties.Name="People recognised and grouped by face" />
+                        <ToggleButton x:Name="PplPeople" Style="{StaticResource FilterChip}" Content="People" Click="PeopleFilter_Click" Tag="people" AutomationProperties.Name="Photos with people" />
+                        <ToggleButton x:Name="PplPets" Style="{StaticResource FilterChip}" Content="Pets and animals" Click="PeopleFilter_Click" Tag="pets" AutomationProperties.Name="Photos with pets and animals" />
+                        <ToggleButton x:Name="PplFaces" Style="{StaticResource FilterChip}" Content="Face boxes" Click="PeopleFilter_Click" Tag="faces" AutomationProperties.Name="Photos with face boxes" />
+                    </WrapPanel>
+                    <ToggleButton x:Name="SideToggle" Grid.Column="1" Style="{StaticResource FilterChip}" Margin="12,0,0,6" Click="SideToggle_Click" ToolTip="Show or hide the people settings and what is stored (Ctrl+I)"
+                                  AutomationProperties.Name="People settings and what is stored" AutomationProperties.AcceleratorKey="Ctrl+I">
+                        <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE713;" Style="{StaticResource IconText}" FontSize="12" Margin="0,0,7,0" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}" /><TextBlock Text="Settings and privacy" /></StackPanel>
+                    </ToggleButton>
+                    </Grid>
+                    <TextBlock x:Name="PeopleCount" Grid.Row="1" Style="{StaticResource BodySecondary}" Margin="0,0,0,8" TextTrimming="CharacterEllipsis" />
+                    <Grid Grid.Row="2">
+                        <local:PhotoGrid x:Name="PplGrid" />
+                        <ctl:EmptyState x:Name="PplEmpty" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                </Grid>
+                <ScrollViewer x:Name="PeopleSide" Grid.Column="2" Style="{StaticResource PageScroll}" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                    <StackPanel>
+                        <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <CheckBox x:Name="PeopleToggle" Style="{StaticResource SwitchCheckBox}" Content="People features" Checked="People_Changed" Unchecked="People_Changed" AutomationProperties.Name="Turn on people features" />
+                                <TextBlock x:Name="PeopleToggleHint" Style="{StaticResource SecondaryText}" Margin="0,6,0,0" />
+                                <Button x:Name="FindFacesBtn" Style="{StaticResource SecondaryButton}" Content="Find faces and people in my photos" Margin="0,12,0,0" HorizontalAlignment="Stretch" Click="FindFaces_Click" AutomationProperties.Name="Find faces and people in my photo folders" />
+                                <Button x:Name="ShowBoxesBtn" Style="{StaticResource SecondaryButton}" Content="Show boxes on the selected photo" Margin="0,8,0,0" HorizontalAlignment="Stretch" Click="ShowBoxes_Click" AutomationProperties.Name="Show detection boxes on the selected photo" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="What is stored about people" Style="{StaticResource SectionTitle}" />
+                                <TextBlock x:Name="PrivacyText" Style="{StaticResource SecondaryText}" Margin="0,8,0,0" />
+                                <Border Style="{StaticResource Divider}" Margin="0,12" />
+                                <TextBlock Style="{StaticResource SecondaryText}" TextWrapping="Wrap">
+                                    <Run Text="Never stored:" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                    <Run Text="your photos or copies of them, names guessed by the computer (a name exists only if you type it), anything sent to the internet. Face templates (128 numbers per face) are used only on this computer to tell which faces look alike; they are encrypted for your Windows account and erased with the button below." />
+                                </TextBlock>
+                                <Button Style="{StaticResource DangerButton}" Content="Erase all face and people data" Margin="0,14,0,0" HorizontalAlignment="Stretch" Click="ErasePeople_Click" AutomationProperties.Name="Erase all face and people data" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+
+            <!-- =================== ALBUMS AND LABELS =================== -->
+            <Grid x:Name="AlbumsView" Visibility="Collapsed">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="300" /><ColumnDefinition Width="20" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <ctl:SearchBox x:Name="LabelSearch" Placeholder="Search albums and labels" MinHeight="36" TextChanged="LabelSearch_Changed" AutomationProperties.Name="Search across album and label names" />
+                    <Border Grid.Row="1" Style="{StaticResource SegmentedHost}" Margin="0,10,0,10">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="KindAll" GroupName="kind" Style="{StaticResource SegmentedItem}" Content="All" IsChecked="True" Checked="LabelKind_Checked" Tag="" />
+                            <RadioButton x:Name="KindAlbum" GroupName="kind" Style="{StaticResource SegmentedItem}" Content="Albums" Checked="LabelKind_Checked" Tag="album" />
+                            <RadioButton x:Name="KindLabel" GroupName="kind" Style="{StaticResource SegmentedItem}" Content="Labels" Margin="0" Checked="LabelKind_Checked" Tag="person" />
+                        </StackPanel>
+                    </Border>
+                    <ListBox x:Name="CollectionList" Grid.Row="2" ItemContainerStyle="{StaticResource ListRow}" BorderThickness="0" Background="Transparent" SelectionChanged="Collection_Selected"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Albums and labels">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Glyph}" Style="{StaticResource IconText}" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Margin="0,0,12,0" />
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" Style="{StaticResource BodyStrong}" />
+                                        <TextBlock Style="{StaticResource Caption}"><Run Text="{Binding KindText, Mode=OneWay}" /><Run Text=" - " /><Run Text="{Binding Count, Mode=OneWay}" /></TextBlock>
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <WrapPanel Grid.Row="3" Margin="0,10,0,0">
+                        <Button Style="{StaticResource PrimaryButton}" Content="New album" Margin="0,0,8,6" Click="NewAlbum_Click" AutomationProperties.Name="Create a new album" />
+                        <Button x:Name="NewLabelBtn" Style="{StaticResource SecondaryButton}" Content="New label" Margin="0,0,8,6" Click="NewLabel_Click" AutomationProperties.Name="Create a new label" />
+                        <Button x:Name="RenameBtn" Style="{StaticResource SubtleButton}" Content="Rename" Margin="0,0,8,6" Click="RenameCollection_Click" AutomationProperties.Name="Rename the selected list" />
+                        <Button x:Name="DeleteBtn" Style="{StaticResource SubtleButton}" Content="Delete" Margin="0,0,0,6" Click="DeleteCollection_Click" AutomationProperties.Name="Delete the selected list (photos are not touched)" />
+                    </WrapPanel>
+                </Grid>
+                <Grid Grid.Column="2">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <DockPanel Margin="0,0,0,10">
+                        <Button x:Name="RemoveFromBtn" DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Content="Remove selected from this list" Click="RemoveFrom_Click" Visibility="Collapsed" AutomationProperties.Name="Remove the ticked photos from this list (the photos stay where they are)" />
+                        <StackPanel>
+                            <TextBlock x:Name="CollTitle" Style="{StaticResource TitleText}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="CollSub" Style="{StaticResource BodySecondary}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </DockPanel>
+                    <Grid Grid.Row="1">
+                        <local:PhotoGrid x:Name="CollGrid" />
+                        <ctl:EmptyState x:Name="CollEmpty" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                </Grid>
+            </Grid>
+
+            <!-- =================== LIBRARY: folders, what to analyse, analysis =================== -->
+            <ScrollViewer x:Name="SetupView" Style="{StaticResource PageScroll}" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="940" HorizontalAlignment="Left">
+                    <ctl:SectionHeader Title="Photo folders" Description="The folders DupScout reads for this page. Subfolders are included. Photos are only read." />
+                    <Border Style="{StaticResource SettingGroup}">
+                        <StackPanel>
+                            <ItemsControl x:Name="FolderList" IsTabStop="False" Margin="4,4,4,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="12,6">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                            <TextBlock Text="&#xE8B7;" Style="{StaticResource IconText}" Margin="0,0,12,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock Grid.Column="1" Text="{Binding}" Style="{StaticResource MonoText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding}" />
+                                            <Button Grid.Column="2" Style="{StaticResource IconButton}" Tag="{Binding}" Click="RemoveFolder_Click" AutomationProperties.Name="Remove this folder from the list" ToolTip="Remove from the list (nothing on disk is touched)">
+                                                <TextBlock Text="&#xE711;" Style="{StaticResource IconText}" FontSize="12" Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                                            </Button>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="NoFolders" Text="No folders chosen yet." Style="{StaticResource SecondaryText}" Margin="16,12,16,4" />
+                            <Border Style="{StaticResource Divider}" Margin="0,8,0,0" />
+                            <StackPanel Orientation="Horizontal" Margin="12">
+                                <Button Style="{StaticResource SecondaryButton}" Click="AddFolders_Click" AutomationProperties.Name="Add photo folders">
+                                    <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE710;" Style="{StaticResource IconText}" FontSize="13" Margin="0,0,8,0" Foreground="{DynamicResource TextFillColorPrimaryBrush}" /><TextBlock Text="Add folders" /></StackPanel>
+                                </Button>
+                                <Button x:Name="ClearFoldersBtn" Style="{StaticResource SubtleButton}" Content="Clear the list" Margin="8,0,0,0" Click="ClearFolders_Click" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <ctl:SectionHeader Title="What to look for" Description="Each switch needs one optional AI model. Without a model, that part stays off and the rest keeps working." />
+                    <Border Style="{StaticResource SettingGroup}">
+                        <StackPanel>
+                            <ctl:SettingRow x:Name="RowSimilar" Glyph="&#xE8B9;" Title="Photos that look alike">
+                                <StackPanel Orientation="Horizontal"><ctl:Badge x:Name="BadgeSimilar" Margin="0,0,12,0" VerticalAlignment="Center" /><CheckBox x:Name="ChkSimilar" Style="{StaticResource SwitchCheckBox}" Content="" AutomationProperties.Name="Analyse photos that look alike" /></StackPanel>
+                            </ctl:SettingRow>
+                            <ctl:SettingRow x:Name="RowText" Glyph="&#xE721;" Title="Search by description and kind">
+                                <StackPanel Orientation="Horizontal"><ctl:Badge x:Name="BadgeText" Margin="0,0,12,0" VerticalAlignment="Center" /><CheckBox x:Name="ChkText" Style="{StaticResource SwitchCheckBox}" Content="" AutomationProperties.Name="Analyse for search by description" /></StackPanel>
+                            </ctl:SettingRow>
+                            <ctl:SettingRow x:Name="RowObjects" Glyph="&#xE7C5;" Title="People, pets and things" ShowDivider="False">
+                                <StackPanel Orientation="Horizontal"><ctl:Badge x:Name="BadgeObjects" Margin="0,0,12,0" VerticalAlignment="Center" /><CheckBox x:Name="ChkObjects" Style="{StaticResource SwitchCheckBox}" Content="" AutomationProperties.Name="Analyse for people, pets and things" /></StackPanel>
+                            </ctl:SettingRow>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock x:Name="ModelsHint" Style="{StaticResource SecondaryText}" Margin="2,-6,0,12" />
+                    <Button x:Name="OpenModelsBtn" Style="{StaticResource LinkButton}" Content="Open AI models" Click="Models_Click" Margin="0,-6,0,16" HorizontalAlignment="Left" />
+
+                    <ctl:SectionHeader Title="Analysis" Description="DupScout reads each picture once and saves small summaries (numbers, not copies of your photos) on this computer. You can stop at any time; finished photos are kept and the next run continues with the rest." />
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock x:Name="SetupStatus" Style="{StaticResource SubtitleText}" Text="Not analysed yet" AutomationProperties.LiveSetting="Polite" />
+                                    <TextBlock x:Name="SetupSub" Style="{StaticResource BodySecondary}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Button x:Name="SetupIndexBtn" Grid.Column="1" Style="{StaticResource PrimaryButton}" Content="Analyse photos" VerticalAlignment="Top" Click="IndexToggle_Click" AutomationProperties.Name="Analyse photos" />
+                            </Grid>
+                            <ProgressBar x:Name="SetupBar" Style="{StaticResource BarProgress}" Margin="0,14,0,0" Visibility="Collapsed" AutomationProperties.Name="Overall analysis progress" />
+                            <ItemsControl x:Name="PhaseList" IsTabStop="False" Margin="0,12,0,0" Visibility="Collapsed">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,5">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="26" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding Glyph}" Style="{StaticResource IconText}" FontSize="14" Foreground="{Binding Brush}" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Title}" Style="{StaticResource BodyText}" FontWeight="{Binding Weight}" />
+                                            <TextBlock Grid.Column="2" Text="{Binding Detail}" Style="{StaticResource BodySecondary}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="CurrentFile" Style="{StaticResource MonoText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" Margin="26,2,0,0" Visibility="Collapsed" />
+                            <TextBlock x:Name="DeviceText" Style="{StaticResource Caption}" Margin="0,12,0,0" TextWrapping="Wrap" />
+                            <TextBlock x:Name="NotesText" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <ctl:SectionHeader Title="In your library" Description="How many of your photos each part has looked at so far." />
+                    <UniformGrid x:Name="StatGrid" Columns="4" Margin="-6,0,-6,24" />
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- selection bar -->
+        <Border x:Name="SelBar" Grid.Row="5" Style="{StaticResource CardRaised}" Padding="14,8" Margin="0,12,0,0" Visibility="Collapsed">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Style="{StaticResource SubtleButton}" Content="Clear" Click="ClearSel_Click" AutomationProperties.Name="Clear the selection" />
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="SelText" Style="{StaticResource BodyStrong}" VerticalAlignment="Center" Margin="4,0,16,0" AutomationProperties.LiveSetting="Polite" />
+                    <Button Style="{StaticResource SecondaryButton}" Content="Show in Explorer" Margin="0,0,8,0" Click="SelReveal_Click" AutomationProperties.Name="Show the selected photo in Explorer" />
+                    <Button x:Name="SelSimilar" Style="{StaticResource SecondaryButton}" Content="Find similar" Margin="0,0,8,0" Click="SelSimilar_Click" AutomationProperties.Name="Find photos that look like the selected one" />
+                    <Button x:Name="SelBoxes" Style="{StaticResource SecondaryButton}" Content="Show boxes" Margin="0,0,8,0" Click="SelBoxes_Click" AutomationProperties.Name="Show people and face boxes" />
+                    <Button Style="{StaticResource PrimaryButton}" Content="Add to..." Click="SelAddTo_Click" AutomationProperties.Name="Add the selected photos to an album or label" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</UserControl>

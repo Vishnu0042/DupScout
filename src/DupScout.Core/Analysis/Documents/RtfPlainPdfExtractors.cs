@@ -1,0 +1,172 @@
+using System.Text;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.Exceptions;
+
+namespace DupScout.Core.Analysis.Documents;
+
+internal static class Codepages
+{
+    static Codepages() { Encoding.RegisterProvider(CodePagesEncodingProvider.Instance); }
+    public static Encoding Get(int cp)
+    {
+        try { return Encoding.GetEncoding(cp); } catch (Exception) { return Encoding.Latin1; }
+    }
+    public static Encoding SystemAnsi() => Get(System.Globalization.CultureInfo.CurrentCulture.TextInfo.ANSICodePage);
+
+    /// <summary>Reads at most <see cref="DocLimits.MaxTextBytes"/> bytes; sets sink.InputCut when the file is longer.</summary>
+    public static byte[] ReadCapped(Stream file, TextSink sink)
+    {
+        var buf = new byte[(int)Math.Min(file.Length, DocLimits.MaxTextBytes)];
+        file.ReadExactly(buf);
+        if (file.Length > buf.Length) sink.InputCut = true;
+        return buf;
+    }
+}
+
+/// <summary>TXT / CSV / MD: BOM, strict UTF-8, UTF-16 heuristic, else system ANSI code page.</summary>
+internal sealed class PlainTextExtractor : ITextExtractor
+{
+    public PlainTextExtractor(string format) { FormatName = format; }
+    public string FormatName { get; }
+    public bool Extract(Stream file, TextSink sink)
+    {
+        var buf = Codepages.ReadCapped(file, sink);
+        int n = buf.Length;
+        if (sink.InputCut) { while (n > 0 && (buf[n - 1] & 0xC0) == 0x80) n--; if (n > 0) n--; }   // do not end inside a UTF-8 sequence
+        var enc = Detect(buf.AsSpan(0, n), out int skip);
+        sink.Append(enc.GetString(buf, skip, n - skip));
+        return true;
+    }
+
+    private static Encoding Detect(ReadOnlySpan<byte> b, out int skip)
+    {
+        skip = 0;
+        if (b.Length >= 4 && b[0] == 0xFF && b[1] == 0xFE && b[2] == 0 && b[3] == 0) { skip = 4; return new UTF32Encoding(false, false); }
+        if (b.Length >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 0xFE && b[3] == 0xFF) { skip = 4; return new UTF32Encoding(true, false); }
+        if (b.Length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) { skip = 3; return new UTF8Encoding(false); }
+        if (b.Length >= 2 && b[0] == 0xFF && b[1] == 0xFE) { skip = 2; return new UnicodeEncoding(false, false); }
+        if (b.Length >= 2 && b[0] == 0xFE && b[1] == 0xFF) { skip = 2; return new UnicodeEncoding(true, false); }
+        try { new UTF8Encoding(false, true).GetCharCount(b); return new UTF8Encoding(false); } catch (ArgumentException) { }
+        int probe = Math.Min(b.Length, 4096), even = 0, odd = 0;
+        for (int i = 0; i + 1 < probe; i += 2) { if (b[i] == 0) even++; if (b[i + 1] == 0) odd++; }
+        if (probe >= 8 && odd > probe / 4 && even == 0) return new UnicodeEncoding(false, false);
+        if (probe >= 8 && even > probe / 4 && odd == 0) return new UnicodeEncoding(true, false);
+        return Codepages.SystemAnsi();
+    }
+}
+
+/// <summary>Own RTF reader: groups, destinations to ignore, control words, \uN with \ucN fallback skipping, \'hh in the document code page.</summary>
+internal sealed class RtfExtractor : ITextExtractor
+{
+    public string FormatName => "RTF";
+    private static readonly HashSet<string> IgnoredDest = new(StringComparer.Ordinal)
+    { "fonttbl","colortbl","stylesheet","info","pict","object","listtable","listoverridetable","themedata","colorschememapping","datastore",
+      "latentstyles","rsidtbl","generator","xmlnstbl","fldinst","header","footer","headerl","headerr","headerf","footerl","footerr","footerf",
+      "private","revtbl","filetbl","template","mmathPr","pgptbl","falt","panose","bkmkstart","bkmkend","shpinst" };
+
+    public bool Extract(Stream file, TextSink sink)
+    {
+        var d = Codepages.ReadCapped(file, sink);
+        if (d.Length < 6 || d[0] != '{' || d[1] != '\\' || d[2] != 'r' || d[3] != 't' || d[4] != 'f') return false;
+        Encoding enc = Codepages.Get(1252);
+        var pending = new List<byte>();
+        var stack = new Stack<(bool ign, int uc)>();
+        bool ign = false; int uc = 1, skip = 0, i = 0;
+        void Flush() { if (pending.Count > 0) { if (!ign) sink.Append(enc.GetString(pending.ToArray())); pending.Clear(); } }
+        while (i < d.Length && !sink.Full)
+        {
+            if ((i & 0xFFFF) == 0) sink.Check();
+            byte b = d[i++];
+            switch (b)
+            {
+                case (byte)'{': Flush(); stack.Push((ign, uc)); if (stack.Count > 1000) return false; break;
+                case (byte)'}': Flush(); if (stack.Count > 0) (ign, uc) = stack.Pop(); break;
+                case (byte)'\r': case (byte)'\n': break;
+                case (byte)'\\':
+                    {
+                        if (i >= d.Length) break;
+                        byte c = d[i++];
+                        if (c is >= (byte)'a' and <= (byte)'z' or >= (byte)'A' and <= (byte)'Z')
+                        {
+                            int st = i - 1;
+                            while (i < d.Length && d[i] is >= (byte)'a' and <= (byte)'z' or >= (byte)'A' and <= (byte)'Z') i++;
+                            var word = Encoding.ASCII.GetString(d, st, Math.Min(i - st, 32));
+                            int sign = 1, val = 0; bool hasVal = false;
+                            if (i < d.Length && d[i] == '-') { sign = -1; i++; }
+                            while (i < d.Length && d[i] is >= (byte)'0' and <= (byte)'9') { hasVal = true; if (val < 100000000) val = val * 10 + (d[i] - '0'); i++; }
+                            if (i < d.Length && d[i] == ' ') i++;                   // single space delimiter belongs to the control word
+                            int p = sign * val;
+                            Flush();
+                            switch (word)
+                            {
+                                case "par": case "line": case "sect": case "page": case "row": case "column":
+                                    if (!ign) sink.Break(); break;
+                                case "cell": case "tab": case "emspace": case "enspace":
+                                    if (!ign) sink.Space(); break;
+                                case "u":
+                                    if (!ign && hasVal) sink.Append((char)(ushort)(short)p);
+                                    skip = uc; break;
+                                case "uc": if (hasVal) uc = Math.Clamp(p, 0, 16); break;
+                                case "ansicpg": if (hasVal) enc = Codepages.Get(p); break;
+                                case "bin": if (hasVal) i = (int)Math.Min((long)d.Length, (long)i + Math.Max(0, p)); break;
+                                default: if (IgnoredDest.Contains(word)) ign = true; break;
+                            }
+                        }
+                        else if (c == '\'')
+                        {
+                            if (i + 1 >= d.Length) { i = d.Length; break; }
+                            int hv = (Hex(d[i]) << 4) | Hex(d[i + 1]); i += 2;
+                            if (skip > 0) skip--; else if (!ign) pending.Add((byte)hv);
+                        }
+                        else
+                        {
+                            Flush();
+                            if (c == '*') ign = true;
+                            else if (c is (byte)'\\' or (byte)'{' or (byte)'}') { if (skip > 0) skip--; else if (!ign) sink.Append((char)c); }
+                            else if (c is (byte)'~' or (byte)'\r' or (byte)'\n') { if (!ign) sink.Space(); }
+                        }
+                        break;
+                    }
+                default:
+                    if (skip > 0) { skip--; break; }
+                    if (!ign) { if (b >= 0x80) pending.Add(b); else { Flush(); sink.Append((char)b); } }
+                    break;
+            }
+        }
+        Flush();
+        return true;
+    }
+
+    private static int Hex(int c) => c is >= '0' and <= '9' ? c - '0' : c is >= 'a' and <= 'f' ? c - 'a' + 10 : c is >= 'A' and <= 'F' ? c - 'A' + 10 : 0;
+}
+
+/// <summary>PDF text via PdfPig (pure managed). Encrypted / unreadable => false.</summary>
+internal sealed class PdfExtractor : ITextExtractor
+{
+    public string FormatName => "PDF";
+    public bool Extract(Stream file, TextSink sink)
+    {
+        if (file.Length > DocLimits.MaxPdfBytes) return false;
+        try
+        {
+            using var doc = PdfDocument.Open(file, new ParsingOptions { UseLenientParsing = true, SkipMissingFonts = true });
+            int pages = Math.Min(doc.NumberOfPages, DocLimits.MaxPdfPages);
+            if (doc.NumberOfPages > pages) sink.InputCut = true;
+            for (int i = 1; i <= pages && !sink.Full; i++)
+            {
+                sink.Check();
+                double lastBottom = double.NaN;
+                foreach (var w in doc.GetPage(i).GetWords())
+                {
+                    var bb = w.BoundingBox;
+                    if (!double.IsNaN(lastBottom) && Math.Abs(bb.Bottom - lastBottom) > bb.Height * 0.5) sink.Break(); else sink.Space();
+                    lastBottom = bb.Bottom; sink.Append(w.Text);
+                }
+                sink.Break();
+            }
+            sink.Pages = doc.NumberOfPages;
+            return true;
+        }
+        catch (PdfDocumentEncryptedException) { return false; }
+    }
+}

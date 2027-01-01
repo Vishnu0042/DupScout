@@ -1,0 +1,23 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes: { label: DupScout version, placeholder: "5.3.0, installed or portable" }
+    validations: { required: true }
+  - type: input
+    id: windows
+    attributes: { label: Windows version, placeholder: "Windows 11 24H2" }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: What did you do?, description: Steps that reproduce the problem. }
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: What did you expect, and what happened instead? }
+    validations: { required: true }
+  - type: textarea
+    id: logs
+    attributes: { label: Log lines or screenshots, description: "Remove personal file names and paths first." }

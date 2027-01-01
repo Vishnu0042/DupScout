@@ -1,0 +1,34 @@
+<Window x:Class="DupScout.App.Pages.HistoryRootsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Rescan only some folders" Width="560" SizeToContent="Height" MaxHeight="620" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" AutomationProperties.Name="Choose the folders to scan again">
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <StackPanel>
+            <TextBlock Text="Choose the folders to scan again" Style="{StaticResource TitleText}" />
+            <TextBlock Style="{StaticResource BodySecondary}" Margin="0,4,0,14"
+                       Text="Only the ticked folders from this scan are scanned. Everything else in the index stays as it was." />
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="360">
+            <ItemsControl x:Name="List" IsTabStop="False">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <CheckBox IsChecked="{Binding Selected}" Margin="0,3" AutomationProperties.Name="{Binding Path}">
+                            <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}" MaxWidth="470" />
+                        </CheckBox>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+            <Button Content="Start scan" Style="{StaticResource PrimaryButton}" IsDefault="True" Click="Ok_Click" />
+            <Button Content="Cancel" Style="{StaticResource SecondaryButton}" IsCancel="True" MinWidth="96" Margin="8,0,0,0" />
+        </StackPanel>
+    </Grid>
+</Window>
