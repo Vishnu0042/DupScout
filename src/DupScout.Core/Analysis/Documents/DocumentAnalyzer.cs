@@ -59,6 +59,7 @@ public sealed class DocumentAnalyzer : IContentAnalyzer
             return new FeatureResult(DocumentBlob.Write(f), new FileMeta(Format: ex.FormatName, Info: info));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (ParserBusyException) { throw; }          // not remembered as unreadable: the next scan tries it again
         catch (Exception e)
         {
             input.Log.Warn($"document: {System.IO.Path.GetFileName(path)} skipped ({e.GetType().Name}: {e.Message})");

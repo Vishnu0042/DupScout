@@ -27,11 +27,27 @@ internal sealed class TextSink
     private readonly CancellationToken _ct;
     private readonly int _max; private readonly bool _breaks;
     public TextSink(CancellationToken ct, int maxChars = DocLimits.MaxChars, bool keepBreaks = false) { _ct = ct; _max = Math.Min(maxChars, DocLimits.MaxChars); _breaks = keepBreaks; }
+    /// <summary>How long the extraction may take from when this sink was made.</summary>
+    public TimeSpan Limit { get; set; } = DocLimits.Deadline;
     public bool Full { get; private set; }
     public bool InputCut { get; set; }                  // extractor dropped input (byte/page cap)
     public bool Truncated => Full || InputCut;
     public int Pages { get; set; }
     public int Length => _sb.Length;
+    public CancellationToken Token => _ct;
+    public TimeSpan TimeLeft => Limit - _clock.Elapsed;
+
+    /// <summary>A sink of its own with the same limits, for a parse that runs on another thread and may be given up on.</summary>
+    public TextSink Detached() => new(_ct, _max, _breaks) { Limit = TimeLeft > TimeSpan.Zero ? TimeLeft : TimeSpan.Zero };
+
+    /// <summary>Takes over what a detached sink that has finished collected.</summary>
+    public void Take(TextSink finished)
+    {
+        Append(finished.ToString());
+        InputCut |= finished.InputCut;
+        Full |= finished.Full;
+        Pages = finished.Pages;
+    }
 
     public void Append(ReadOnlySpan<char> s)
     {
@@ -48,10 +64,13 @@ internal sealed class TextSink
     public void Check()
     {
         _ct.ThrowIfCancellationRequested();
-        if (_clock.Elapsed > DocLimits.Deadline) throw new TimeoutException("document extraction deadline exceeded");
+        if (_clock.Elapsed > Limit) throw new TimeoutException("document extraction deadline exceeded");
     }
     public override string ToString() => _sb.ToString();
 }
+
+/// <summary>Not a fault of this file: earlier files still occupy the parser threads, so it was not read and must be tried again later.</summary>
+internal sealed class ParserBusyException() : TimeoutException("earlier documents are still being parsed");
 
 internal interface ITextExtractor
 {

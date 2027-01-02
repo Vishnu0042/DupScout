@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -244,9 +245,48 @@ internal sealed class BoundedPdfFilters(TextSink sink) : IFilterProvider
 internal sealed class PdfExtractor : ITextExtractor
 {
     public string FormatName => "PDF";
+
+    // One page is read inside the library, which offers no way to stop it. So the parse runs on a thread of its own that is given up on at the deadline or when the
+    // scan is stopped. It cannot be ended: it runs on, at low priority, until it finishes or the app closes, and only a few such threads are ever allowed.
+    private const int MaxGivenUp = 2;
+    private static int _givenUp;
+
     public bool Extract(Stream file, TextSink sink)
     {
         if (file.Length > DocLimits.MaxPdfBytes) return false;
+        if (Volatile.Read(ref _givenUp) >= MaxGivenUp) throw new ParserBusyException();
+        var copy = new MemoryStream();                  // the caller closes its file when this returns; the thread may still be reading
+        file.CopyTo(copy); copy.Position = 0;
+        var own = sink.Detached();
+        bool parsed = false; ExceptionDispatchInfo? error = null;
+        int state = 0;                                  // 0 running, 1 finished, 2 given up
+        var thread = new Thread(() =>
+        {
+            try { parsed = Parse(copy, own); }
+            catch (Exception ex) { error = ExceptionDispatchInfo.Capture(ex); }
+            if (Interlocked.Exchange(ref state, 1) == 2) Interlocked.Decrement(ref _givenUp);
+        }) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "DupScout PDF" };
+        thread.Start();
+        try
+        {
+            while (!thread.Join(50))
+            {
+                sink.Token.ThrowIfCancellationRequested();
+                if (sink.TimeLeft <= TimeSpan.Zero) throw new TimeoutException("document extraction deadline exceeded");
+            }
+        }
+        catch
+        {
+            if (Interlocked.CompareExchange(ref state, 2, 0) == 0) Interlocked.Increment(ref _givenUp);
+            throw;
+        }
+        error?.Throw();
+        if (parsed) sink.Take(own);
+        return parsed;
+    }
+
+    private static bool Parse(Stream file, TextSink sink)
+    {
         try
         {
             using var doc = PdfDocument.Open(file, new ParsingOptions { UseLenientParsing = true, SkipMissingFonts = true, FilterProvider = new BoundedPdfFilters(sink) });
