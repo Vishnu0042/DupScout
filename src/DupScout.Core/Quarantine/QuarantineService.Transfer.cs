@@ -165,6 +165,7 @@ public sealed partial class QuarantineService
         // deny writers for as long as the move lasts: what is copied, verified and removed is one and the same content
         using var guard = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         var info = new FileInfo(source);
+        var identity = Hasher.GetIdentity(guard.SafeFileHandle);
         long size = info.Length; var mtime = info.LastWriteTimeUtc; var ctime = info.CreationTimeUtc; var attrs = info.Attributes;
         if (GetDiskFreeSpaceExW(folder, out var free, out _, out _) && free < (ulong)size) throw Win32(0x70 /* disk full */, folder);
 
@@ -205,11 +206,13 @@ public sealed partial class QuarantineService
             throw File.Exists(temp) ? new IOException($"The original disappeared during the move. What had been copied was kept: {temp}", ex) : ex;
         }
         try { File.SetAttributes(target, attrs & KeptAttributes); } catch { /* attributes are best effort */ }
+        FileIdentity written = default;
+        try { written = IdentityOf(target); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
 
         try
         {
             Fault("before-source-delete", source);
-            DeleteIfUnchanged(source, size, mtime, sha, attrs);
+            DeleteIfUnchanged(source, size, mtime, sha, attrs, identity);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or MoveRefusedException)
         {
@@ -219,7 +222,7 @@ public sealed partial class QuarantineService
                     ? new TransferResult(TransferKind.Moved, target, null)
                     : new TransferResult(TransferKind.SourceKept, target, "The file was copied, but the original could not be reached afterwards. The copy was kept: " + ex.Message);
             // the original is still here: take back our own copy (only if it is still exactly what we wrote)
-            try { DeleteIfUnchanged(target, size, mtime, sha, attrs & KeptAttributes); }
+            try { DeleteIfUnchanged(target, size, mtime, sha, attrs & KeptAttributes, written); }
             catch (Exception second)
             {
                 _log.Warn($"Both copies kept: {source} and {target}: {second.Message}");

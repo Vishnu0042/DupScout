@@ -33,7 +33,8 @@ public class SafetyTests
     public void Quarantine_service_deletes_only_in_the_audited_places()
     {
         var src = File.ReadAllText(Path.Combine(RepoRoot(), "src", "DupScout.Core", "Quarantine", "QuarantineService.cs"));
-        Assert.Equal(2, Regex.Matches(src, @"File\.Delete\(").Count);   // DeleteIfUnchanged (a user file, only through the guard handle) + RemoveOwn (our own temp/rejected copies)
+        Assert.Equal(1, Regex.Matches(src, @"File\.Delete\(").Count);   // RemoveOwn (our own temp/rejected copies); a user's file is never removed by path
+        Assert.Equal(1, Regex.Matches(src, @"\n        uint delete = ").Count);   // DeleteIfUnchanged: a user's file goes only through the handle that checked it
         Assert.DoesNotContain("Directory.Delete", src);
     }
 

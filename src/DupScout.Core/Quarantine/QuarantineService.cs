@@ -1,3 +1,7 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using Microsoft.Win32.SafeHandles;
 using System.Text.Json;
 using DupScout.Core.Infrastructure;
 using DupScout.Core.Models;
@@ -358,6 +362,7 @@ public sealed partial class QuarantineService
         var mtime = srcInfo.LastWriteTimeUtc; var ctime = srcInfo.CreationTimeUtc; long size = srcInfo.Length;
         // "same drive" must hold for the real locations: a folder link can put a file that looks local on another drive, where a rename would be an unverified copy-and-delete done by Windows
         bool sameVolume = m.SameVolume && SameRealVolume(src, dst);
+        var identity = IdentityOf(src);
         var before = Hasher.Sha256Simple(src, ct);                // hash of what we are about to move
         if (m.ExpectedSha256 != null && !string.Equals(before, m.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
             throw new MoveRefusedException(RefusalKind.ChangedSinceScan, "its content is different from what the scan saw");
@@ -427,7 +432,7 @@ public sealed partial class QuarantineService
             SetItem(itemId, "Verified", null, null);
             if (!File.Exists(dst)) throw new IOException("Verified copy vanished; original left untouched");
             Fault("before-source-delete", src);
-            try { DeleteIfUnchanged(src, size, mtime, before, attrs); }        // sole source removal: approved cross-volume move, copy verified above
+            try { DeleteIfUnchanged(src, size, mtime, before, attrs, identity); }        // sole source removal: approved cross-volume move, copy verified above
             catch { if (File.Exists(src)) RemoveOwn(dst); throw; }              // the original is still in place (changed, locked, being written): leave no stray copy behind
         }
         SetItem(itemId, "Moved", null, null);
@@ -483,16 +488,21 @@ public sealed partial class QuarantineService
     private const long GuardHashLimit = 64L << 20;
 
     /// <summary>
-    /// The only removal of a user's file (the source of an approved cross-drive move, or our review copy after a restore). The file is opened first with FileShare.Read|Delete: that FAILS while any
-    /// other program still has it open for writing (so late bytes of a live writer cannot be lost: NTFS updates size and time lazily while a writer holds a handle), and nobody can start writing while
-    /// we hold it. Through that handle the length (and, up to 64 MB, the SHA-256) must still be what was verified; only then is the file deleted.
+    /// The only removal of a user's file (the source of an approved cross-drive move, or our review copy after a restore). One handle does everything: it asks for read and delete access and lets
+    /// others only read, so opening it FAILS while any other program still has the file open for writing (late bytes of a live writer cannot be lost: NTFS updates size and time lazily while a writer
+    /// holds a handle), and nobody can write, rename or replace it while we hold it. Through that handle the file must still be the one that was copied (volume and file number), with the same
+    /// length, time and (up to 64 MB) SHA-256; then that same handle marks it for deletion, so what is removed is what was checked.
     /// Throws IOException when it is in use, MoveRefusedException when it changed; the file is untouched in both cases.
     /// </summary>
-    private static void DeleteIfUnchanged(string path, long size, DateTime mtimeUtc, string sha256, FileAttributes attrs)
+    private void DeleteIfUnchanged(string path, long size, DateTime mtimeUtc, string sha256, FileAttributes attrs, FileIdentity copied)
     {
-        using var guard = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        var fi = new FileInfo(path);
-        if (!fi.Exists || fi.Length != size || guard.Length != size || fi.LastWriteTimeUtc != mtimeUtc)
+        var info = new FileInfo(path);
+        using var guard = info.Create(FileMode.Open, FileSystemRights.Read | FileSystemRights.Delete | FileSystemRights.Synchronize, FileShare.Read, 1, FileOptions.SequentialScan, null);
+        info.Refresh();
+        // a link is never followed to its target, and a file that took the place of the copied one (same size and time) has another file number
+        if (info.LinkTarget != null || (copied != default && Hasher.GetIdentity(guard.SafeFileHandle) != copied))
+            throw new MoveRefusedException(RefusalKind.ChangedSinceScan, "the file was replaced after it was copied; the original was left untouched");
+        if (!info.Exists || info.Length != size || guard.Length != size || info.LastWriteTimeUtc != mtimeUtc)
             throw new MoveRefusedException(RefusalKind.ChangedSinceScan, "the file changed after it was copied; the original was left untouched");
         if (size <= GuardHashLimit)
         {
@@ -502,9 +512,23 @@ public sealed partial class QuarantineService
         }
         bool readOnly = (attrs & FileAttributes.ReadOnly) != 0;
         if (readOnly) File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);       // the user approved the move; the verified copy keeps the read-only flag
-        try { File.Delete(path); }
-        catch { if (readOnly) { try { File.SetAttributes(path, attrs); } catch { } } throw; }
+        Fault("before-delete", path);
+        uint delete = 0x1 | 0x2;   // delete, POSIX semantics: the name goes at once even while a reader (or a preview) still holds the file
+        if (!SetFileInformationByHandle(guard.SafeFileHandle, 21 /* FileDispositionInfoEx */, ref delete, 4)
+            && !SetFileInformationByHandle(guard.SafeFileHandle, 4 /* FileDispositionInfo, where the file system lacks the newer one: gone when the last handle closes */, ref delete, 1))
+        {
+            int error = Marshal.GetLastWin32Error();
+            if (readOnly) { try { File.SetAttributes(path, attrs); } catch { } }
+            var why = $"The original could not be removed: {new Win32Exception(error).Message}";
+            throw error == 5 /* access denied */ ? new UnauthorizedAccessException(why) : new IOException(why, unchecked((int)0x80070000) | error);
+        }
     }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle h, int infoClass, ref uint info, int size);
+
+    /// <summary>Volume and file number of a file (all zero where the file system has none), to recognise it again later.</summary>
+    private static FileIdentity IdentityOf(string path) { using var h = Hasher.OpenRead(path); return Hasher.GetIdentity(h); }
 
     private readonly Dictionary<(string, long, DateTime), string> _keeperHashes = new();     // one operation: a kept file is read once, however many copies leave
 
@@ -618,6 +642,7 @@ public sealed partial class QuarantineService
                 var mtime = File.GetLastWriteTimeUtc(it.QuarantinePath); var ctime = File.GetCreationTimeUtc(it.QuarantinePath); var attrs = File.GetAttributes(it.QuarantinePath);
                 // What is in the review folder NOW is what gets restored: the file may have been edited there in Explorer (rotated, renamed content, ...).
                 // The journal hash only tells us whether that happened, so the user can be told; it never blocks the restore, and nothing is lost either way.
+                var held = IdentityOf(it.QuarantinePath);
                 var current = Hasher.Sha256Simple(it.QuarantinePath, ct);
                 bool edited = it.Sha256 != null && !string.Equals(current, it.Sha256, StringComparison.OrdinalIgnoreCase);
                 string? leftover = null;
@@ -642,7 +667,7 @@ public sealed partial class QuarantineService
                     try { File.SetAttributes(target, attrs & KeptAttributes); } catch { /* best effort */ }
                     // the restored copy is complete and verified, so the item IS restored. The review copy is only removed when it is still exactly what was copied (nobody is writing to it);
                     // otherwise it stays in the review folder, harmless, and the user is told.
-                    try { DeleteIfUnchanged(it.QuarantinePath, new FileInfo(it.QuarantinePath).Length, mtime, current, attrs); }
+                    try { DeleteIfUnchanged(it.QuarantinePath, new FileInfo(it.QuarantinePath).Length, mtime, current, attrs, held); }
                     catch (Exception dex) when (dex is IOException or UnauthorizedAccessException or MoveRefusedException)
                     {
                         _log.Warn("Restored, but did not remove the review copy: " + dex.Message);
