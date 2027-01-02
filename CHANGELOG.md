@@ -2,7 +2,7 @@
 
 Versions before 5.3.0 were released privately; dates are those of the release builds.
 
-## 5.3.2
+## 5.3.2 (in the source, not yet released as a download)
 
 Closes most of what 5.3.1 left open from its security review.
 
