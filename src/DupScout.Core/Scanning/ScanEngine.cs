@@ -388,6 +388,12 @@ public sealed class ScanEngine
                     pairs = await Task.Run(() => a.Match(items, new MatchContext { Settings = _o.Similarity, Log = _e.log, Progress = prog, BeginPhase = BeginMatch, Verdicts = new ScaledVerdictCap(_e.store, items.Count),
                                                                       FileReadGate = readGate, WaitIfPaused = () => _control.WaitIfPaused(_ct),
                                                                       SharedFeatureBytes = Math.Clamp((long)_limits.MemoryLimitMb * 1048576 / 16, 32L << 20, 128L << 20) }, _ct), _ct);
+                    // the archive matcher compares listings only: the data is read before anything is called the same
+                    if (a is Analysis.Archives.ArchiveAnalyzer)
+                    {
+                        var listed = pairs; var records = items.ToDictionary(i => i.FileId, i => i.File);
+                        pairs = await Task.Run(() => Search.ArchiveVerifier.ConfirmSameContents(listed, records, f => { _control.WaitIfPaused(_ct); _current = f.Path; }, _ct), _ct);
+                    }
                     Finish(_active);
                     foreach (var m in pMatch) Skip(m);
                 }

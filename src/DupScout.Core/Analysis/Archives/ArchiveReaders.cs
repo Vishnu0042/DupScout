@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Hashing;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using DupScout.Core.Analysis.Documents;
 using SharpCompress.Archives;
@@ -25,7 +26,8 @@ internal static class ArchLimits
 /// </summary>
 internal static class ArchiveReaders
 {
-    public static (string Format, List<ArchEntry> Entries)? Read(Stream fs, string fileName, CancellationToken ct)
+    /// <param name="hash">Also compute the SHA-256 of each member of a TAR or single compressed stream (their data is read anyway).</param>
+    public static (string Format, List<ArchEntry> Entries)? Read(Stream fs, string fileName, CancellationToken ct, bool hash = false)
     {
         var clock = Stopwatch.StartNew();
         var head = new byte[512];
@@ -40,12 +42,12 @@ internal static class ArchiveReaders
             // BCL GZipStream silently accepts truncated input: remember the trailer (CRC32, ISIZE) to verify single-member files
             (uint, uint)? trailer = null;
             if (fs.Length >= 18) { var tr = new byte[8]; fs.Position = fs.Length - 8; fs.ReadExactly(tr); fs.Position = 0; trailer = (BinaryPrimitives.ReadUInt32LittleEndian(tr), BinaryPrimitives.ReadUInt32LittleEndian(tr.AsSpan(4))); }
-            return Compressed(new GZipStream(fs, CompressionMode.Decompress, true), "gz", fileName, clock, ct, trailer);
+            return Compressed(new GZipStream(fs, CompressionMode.Decompress, true), "gz", fileName, clock, ct, hash, trailer);
         }
         if (Starts(head, (byte)'B', (byte)'Z', (byte)'h'))
-            return Compressed(SharpCompress.Compressors.BZip2.BZip2Stream.Create(fs, SCMode.Decompress, true, true), "bz2", fileName, clock, ct);
-        if (Starts(head, 0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00)) return Compressed(new SharpCompress.Compressors.Xz.XZStream(fs), "xz", fileName, clock, ct);
-        if (n == 512 && IsTarHeader(head)) return Wrap("tar", WalkTar(new Rd(new LimitedStream(fs, ArchLimits.MaxStreamBytes), null, 0), clock, ct));
+            return Compressed(SharpCompress.Compressors.BZip2.BZip2Stream.Create(fs, SCMode.Decompress, true, true), "bz2", fileName, clock, ct, hash);
+        if (Starts(head, 0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00)) return Compressed(new SharpCompress.Compressors.Xz.XZStream(fs), "xz", fileName, clock, ct, hash);
+        if (n == 512 && IsTarHeader(head)) return Wrap("tar", WalkTar(new Rd(new LimitedStream(fs, ArchLimits.MaxStreamBytes), null, 0), clock, ct, hash));
         return null;
     }
 
@@ -136,7 +138,7 @@ internal static class ArchiveReaders
     }
 
     // ---------------- TAR family / single stream ----------------
-    private static (string, List<ArchEntry>)? Compressed(Stream decomp, string kind, string fileName, Stopwatch clock, CancellationToken ct, (uint Crc, uint Size)? gzTrailer = null)
+    private static (string, List<ArchEntry>)? Compressed(Stream decomp, string kind, string fileName, Stopwatch clock, CancellationToken ct, bool hash, (uint Crc, uint Size)? gzTrailer = null)
     {
         using var d = decomp;
         using var lim = new LimitedStream(d, ArchLimits.MaxStreamBytes);
@@ -145,19 +147,20 @@ internal static class ArchiveReaders
         var rd = new Rd(lim, pfx, n);
         if (n == 512 && IsTarHeader(pfx))
         {
-            var l = WalkTar(rd, clock, ct);
+            var l = WalkTar(rd, clock, ct, hash);
             return l == null ? null : ("tar." + kind, l);
         }
         // single compressed file: one member, name = file name without the compression extension
         var crc = new Crc32(); long size = 0; var buf = new byte[81920]; int r;
+        using var sha = hash ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
         while ((r = rd.Read(buf)) > 0)
         {
-            crc.Append(buf.AsSpan(0, r)); size += r;
+            crc.Append(buf.AsSpan(0, r)); size += r; sha?.AppendData(buf, 0, r);
             if ((size & 0xFFFFF) < r) { ct.ThrowIfCancellationRequested(); if (clock.Elapsed > ArchLimits.Deadline) return null; }
         }
         if (size == 0) return null;
         if (gzTrailer is { } g && (g.Crc != crc.GetCurrentHashAsUInt32() || g.Size != (uint)size)) return null;   // truncated / corrupt (multi-member gz is not supported)
-        return (kind, new List<ArchEntry> { new(System.IO.Path.GetFileNameWithoutExtension(fileName), size, crc.GetCurrentHashAsUInt32(), false) });
+        return (kind, new List<ArchEntry> { new(System.IO.Path.GetFileNameWithoutExtension(fileName), size, crc.GetCurrentHashAsUInt32(), false, sha?.GetHashAndReset()) });
     }
 
     /// <summary>Prefix-then-stream reader (the first 512 bytes were read to sniff tar).</summary>
@@ -204,10 +207,11 @@ internal static class ArchiveReaders
         return Encoding.UTF8.GetString(b, off, e - off);
     }
 
-    private static List<ArchEntry>? WalkTar(Rd rd, Stopwatch clock, CancellationToken ct)
+    private static List<ArchEntry>? WalkTar(Rd rd, Stopwatch clock, CancellationToken ct, bool hash)
     {
         var res = new List<ArchEntry>(); var h = new byte[512]; var buf = new byte[81920];
-        string? longName = null, paxPath = null; long paxSize = -1; int zeros = 0;
+        string? longName = null, paxPath = null; long paxSize = -1; int zeros = 0; long nameChars = 0; bool sparse = false;
+        using var sha = hash ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -223,22 +227,27 @@ internal static class ArchiveReaders
             byte type = h[156];
             string name = CString(h, 0, 100);
             if (CString(h, 257, 5) == "ustar" && h[345] != 0) name = CString(h, 345, 155) + "/" + name;
-            if (type is (byte)'L' or (byte)'x' or (byte)'g' or (byte)'K')
+            if (type is (byte)'L' or (byte)'x' or (byte)'g' or (byte)'K' or (byte)'X')
             {
                 if (size > (1 << 20)) return null;
                 var meta = new byte[size]; if (rd.ReadFull(meta) < size) return null;
                 if (!Skip(rd, Pad(size), buf)) return null;
                 if (type == (byte)'L') longName = CString(meta, 0, meta.Length);
-                else if (type == (byte)'x') ParsePax(meta, ref paxPath, ref paxSize);
+                else if (type is (byte)'x' or (byte)'X') ParsePax(meta, ref paxPath, ref paxSize, ref sparse);
                 continue;
             }
+            // a sparse member or the rest of one from another volume: its content cannot be told from the stored bytes, so the archive is not compared
+            if (sparse || type is (byte)'S' or (byte)'M') return null;
             if (paxSize >= 0) size = paxSize;
             if (paxPath != null) name = paxPath; else if (longName != null) name = longName;
             longName = null; paxPath = null; paxSize = -1;
-            bool isFile = type is (byte)'0' or 0 or (byte)'7';
-            if (!isFile)
+            // every name is kept, and long-name records compress a thousandfold: a small file could otherwise fill the memory
+            if (name.Length > 32_768 || (nameChars += name.Length) > 32_000_000) return null;
+            // links, devices, folders and volume labels; every other type is an ordinary file, as POSIX requires (nothing may be left out unseen)
+            if (type is >= (byte)'1' and <= (byte)'6' or (byte)'D' or (byte)'V')
             {
-                if (type == (byte)'5') res.Add(new ArchEntry(name, 0, 0, true));
+                bool folder = type is (byte)'5' or (byte)'D';
+                if (type != (byte)'V') res.Add(new ArchEntry(name, 0, 0, folder));
                 if (type != (byte)'5' && !Skip(rd, size + Pad(size), buf)) return null;
                 if (res.Count > ArchLimits.MaxEntries) return null;
                 continue;
@@ -248,10 +257,10 @@ internal static class ArchiveReaders
             {
                 int r = rd.Read(buf.AsSpan(0, (int)Math.Min(buf.Length, left)));
                 if (r <= 0) return null;                                // truncated
-                crc.Append(buf.AsSpan(0, r)); left -= r;
+                crc.Append(buf.AsSpan(0, r)); left -= r; sha?.AppendData(buf, 0, r);
             }
             if (!Skip(rd, Pad(size), buf)) return null;
-            res.Add(new ArchEntry(name, size, crc.GetCurrentHashAsUInt32(), name.EndsWith('/')));
+            res.Add(new ArchEntry(name, size, crc.GetCurrentHashAsUInt32(), size == 0 && name.EndsWith('/'), sha?.GetHashAndReset()));
             if (res.Count > ArchLimits.MaxEntries) return null;
         }
         return res;
@@ -264,7 +273,7 @@ internal static class ArchiveReaders
         return true;
     }
 
-    private static void ParsePax(byte[] m, ref string? path, ref long size)
+    private static void ParsePax(byte[] m, ref string? path, ref long size, ref bool sparse)
     {
         int p = 0;
         while (p < m.Length)
@@ -277,6 +286,7 @@ internal static class ArchiveReaders
             {
                 var k = rec[..eq]; var v = rec[(eq + 1)..];
                 if (k == "path") path = v; else if (k == "size" && long.TryParse(v, out var sz)) size = sz;
+                if (k.StartsWith("GNU.sparse.", StringComparison.Ordinal)) sparse = true;
             }
             p += recLen;
         }

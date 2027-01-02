@@ -13,6 +13,14 @@ It runs entirely on your computer: no account, no cloud, no telemetry. The only 
 
 **[Download the latest release](https://github.com/Vishnu0042/DupScout/releases/latest)** · [User guide](docs/USER_GUIDE.md) · [Changelog](CHANGELOG.md)
 
+## Privacy and offline use
+
+* **No account, no cloud, no telemetry, no update check.** Your files, their names and the results are never uploaded.
+* **One optional download.** The AI models are fetched over HTTPS from huggingface.co (one from github.com) and their download servers, only when you press *Install*, and checked against a fixed SHA-256. The request carries nothing about you or your files. Without a connection you can import the model files from a folder instead.
+* **Everything stays on this PC.** The index and settings are in `%LOCALAPPDATA%\DupScout` (portable version: `data\` next to the program). Face data is encrypted for your Windows account.
+* **Opening files.** Previews do not follow external links inside Office documents, and the diagnostic events of the AI engine are switched off. *Open in another program* hands a file to whatever program Windows has for it, which follows its own rules.
+* **Your own locations.** If you point DupScout at a network share or a cloud-synced folder, reading and moving files there uses the network, as it would in File Explorer.
+
 ## Features
 
 ### Duplicate detection
@@ -54,10 +62,10 @@ Download from the [release page](https://github.com/Vishnu0042/DupScout/releases
 
 | Package | Use it when |
 |---|---|
-| [DupScout-5.3.0-setup.exe](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.0/DupScout-5.3.0-setup.exe) | You want Start menu entries and an uninstaller. Installs for your user only, no administrator rights. |
-| [DupScout-5.3.0-win-x64-portable.zip](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.0/DupScout-5.3.0-win-x64-portable.zip) | You want to run it from a folder or a USB drive. Its database and settings stay in `data\` next to the program. |
+| [DupScout-5.3.1-setup.exe](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.1/DupScout-5.3.1-setup.exe) | You want Start menu entries and an uninstaller. Installs for your user only, no administrator rights. |
+| [DupScout-5.3.1-win-x64-portable.zip](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.1/DupScout-5.3.1-win-x64-portable.zip) | You want to run it from a folder or a USB drive. Its database and settings stay in `data\` next to the program. |
 
-* **Check the download** against [SHA256SUMS-5.3.0.txt](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.0/SHA256SUMS-5.3.0.txt): `Get-FileHash .\DupScout-5.3.0-setup.exe`.
+* **Check the download** against [SHA256SUMS-5.3.1.txt](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.1/SHA256SUMS-5.3.1.txt): `Get-FileHash .\DupScout-5.3.1-setup.exe`.
 * The files are **not code-signed**, so Windows SmartScreen may warn: *More info*, then *Run anyway*.
 * **Installer:** run it, accept the terms for the Microsoft and Intel components, optionally add a desktop shortcut.
 * **Portable:** extract the whole ZIP, then run `DupScout.exe`.
@@ -92,7 +100,7 @@ Download from the [release page](https://github.com/Vishnu0042/DupScout/releases
 | Text, code, CSV, logs | Text with detected encoding |
 | RTF, ODT, ODS, ODP, EPUB | Text only |
 | ZIP, 7Z, RAR, TAR and other archives | List of contents; nothing is extracted |
-| Old DOC / XLS / PPT, damaged or protected files, unknown types | A card with the file's details and the reason, plus *Open in another program* and *Show in Explorer* |
+| Old DOC / XLS / PPT, damaged or protected files, unknown types | A card with the file's details and the reason, plus *Show in Explorer*, and *Open in another program* for known picture, video, audio, document and archive types (never for programs, scripts or unknown types) |
 
 Every file can be sorted, with or without a preview.
 
@@ -161,6 +169,10 @@ Ideas, not promises, and not in the current version:
 * Layout-faithful Office previews.
 * ARM64 package.
 * Translations.
+
+## How it was built
+
+DupScout was built with [Claude Code](https://claude.com/claude-code), Anthropic's coding assistant: the code, tests and documentation were written with Claude, under the project owner's direction.
 
 ## License
 

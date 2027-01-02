@@ -27,7 +27,7 @@ internal sealed class EpubExtractor : ITextExtractor
     public bool Extract(Stream file, TextSink sink)
     {
         using var z = SafeZip.Open(file); if (z == null) return false;
-        var chapters = Spine(z) ?? z.Names.Where(n => n.EndsWith(".xhtml", StringComparison.OrdinalIgnoreCase) || n.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
+        var chapters = Spine(z, sink) ?? z.Names.Where(n => n.EndsWith(".xhtml", StringComparison.OrdinalIgnoreCase) || n.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
                                                     || n.EndsWith(".htm", StringComparison.OrdinalIgnoreCase)).OrderBy(n => n, StringComparer.Ordinal).ToList();
         if (chapters.Count == 0) return false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -45,7 +45,9 @@ internal sealed class EpubExtractor : ITextExtractor
     }
 
     /// <summary>Spine order via container.xml -> OPF. Hrefs are only used as zip-entry dictionary keys.</summary>
-    private static List<string>? Spine(SafeZip z)
+    private const int MaxSpine = 20_000, MaxPath = 4_096;     // distinct chapters; characters of one path inside the book
+
+    private static List<string>? Spine(SafeZip z, TextSink sink)
     {
         try
         {
@@ -57,26 +59,36 @@ internal sealed class EpubExtractor : ITextExtractor
                 while (r.Read()) if (r.NodeType == XmlNodeType.Element && r.LocalName == "rootfile") { opf = r.GetAttribute("full-path"); break; }
             }
             if (string.IsNullOrEmpty(opf)) return null;
+            if (opf.Length > MaxPath) { sink.InputCut = true; return null; }
             string dir = opf.Contains('/') ? opf[..(opf.LastIndexOf('/') + 1)] : "";
-            var manifest = new Dictionary<string, string>(); var spine = new List<string>();
+            var manifest = new Dictionary<string, string>(); var spine = new List<string>(); var listed = new HashSet<string>(); int n = 0;
             using (var s = z.Open(opf))
             {
                 if (s == null) return null;
                 using var r = Xml.Create(s);
                 while (r.Read())
                 {
+                    if ((++n & 0xFFF) == 0) sink.Check();
                     if (r.NodeType != XmlNodeType.Element) continue;
                     if (r.LocalName == "item") { var id = r.GetAttribute("id"); var h = r.GetAttribute("href"); if (id != null && h != null) manifest[id] = h; }
-                    else if (r.LocalName == "itemref") { var id = r.GetAttribute("idref"); if (id != null) spine.Add(id); }
+                    else if (r.LocalName == "itemref")
+                    {
+                        // a chapter is read once however often it is listed, so each id is resolved once
+                        var id = r.GetAttribute("idref");
+                        if (id == null || !listed.Add(id)) continue;
+                        if (spine.Count < MaxSpine) spine.Add(id); else sink.InputCut = true;
+                    }
                 }
             }
-            var res = new List<string>();
+            var res = new List<string>(); var added = new HashSet<string>(StringComparer.Ordinal);
             foreach (var id in spine)
             {
+                sink.Check();
                 if (!manifest.TryGetValue(id, out var href)) continue;
+                if (href.Length > MaxPath) { sink.InputCut = true; continue; }
                 int hash = href.IndexOf('#'); if (hash >= 0) href = href[..hash];
                 var p = NormalizeEntry(dir + Uri.UnescapeDataString(href));
-                if (p != null && z.Has(p)) res.Add(p);
+                if (p != null && z.Has(p) && added.Add(p)) res.Add(p);
             }
             return res.Count > 0 ? res : null;
         }

@@ -133,6 +133,10 @@ public sealed class ScheduleService
     {
         var exe = Environment.ProcessPath;
         if (string.IsNullOrEmpty(exe)) return (false, "Could not determine the program path.");
+        DriveType drive;
+        try { drive = new DriveInfo(System.IO.Path.GetPathRoot(exe)!).DriveType; } catch { drive = DriveType.Unknown; }      // a network path has no drive letter
+        var refusal = Shell.Logic.ScheduleRules.TaskRefusal(exe, AppPaths.IsPortable, drive, System.IO.Path.GetPathRoot(Environment.SystemDirectory)!);
+        if (refusal != null) return (false, refusal);
         // the name ends up inside a command line stored in Task Scheduler: a quote or a path character in it could add arguments or create sub-folders of tasks
         if (string.IsNullOrWhiteSpace(s.Name) || s.Name.IndexOfAny(new[] { '"', '\\', '/', ':', '*', '?', '<', '>', '|', '%', '\r', '\n' }) >= 0)
             return (false, "The name of a scheduled scan cannot contain any of these characters: \" \\ / : * ? < > | %  Please rename it.");
@@ -180,7 +184,7 @@ public sealed class ScheduleService
     {
         try
         {
-            var psi = new ProcessStartInfo("schtasks.exe")
+            var psi = new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory, "schtasks.exe"))
             {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,

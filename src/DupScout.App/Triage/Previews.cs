@@ -91,16 +91,16 @@ internal static class Previews
             if (Audios.Contains(ext)) return new MediaPreview(path, false);
             if (ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase)) return await PdfPreview.OpenAsync(path, ct);
             if (Words.Contains(ext))
-                return await Task.Run(() => OfficePreview.Docx(path), ct) is { } doc ? new WordPreview(doc) : Damaged(path);
+                return await Task.Run(() => OfficePreview.Docx(path, ct), ct) is { } doc ? new WordPreview(doc) : Damaged(path);
             if (Sheets.Contains(ext))
                 return await Task.Run(() => OfficePreview.Xlsx(path, ct), ct) is { } book ? new SheetPreview(book) : Damaged(path);
             if (Decks.Contains(ext))
                 return await Task.Run(() => OfficePreview.Pptx(path, ct), ct) is { } deck ? new SlidePreview(deck) : Damaged(path);
             if (TextOnly.Contains(ext))
-                return await Task.Run(() => DocumentText.TryExtract(path, 200_000), ct) is { } text
-                    ? new TextPreviewView(new TextData(text, "extracted", false), "Text only: layout and pictures are not shown.")
+                return await Task.Run(() => DocumentText.TryExtract(path, 200_000, out var cut) is { } text ? new TextData(text, "extracted", cut) : null, ct) is { } extracted
+                    ? new TextPreviewView(extracted, "Text only: layout and pictures are not shown.")
                     : Damaged(path);
-            if (Legacy.Contains(ext)) return new CardPreview(path, "DupScout cannot draw this older or specialised Office format. Open it in its own program to look at it.");
+            if (Legacy.Contains(ext)) return new CardPreview(path, "DupScout cannot draw this older or specialised Office format. To look at it, use Show in Explorer and open it in its own program.");
             if (Archives.Contains(ext))
                 return await Task.Run(() => TextPreview.ReadArchive(path, ct), ct) is { } a ? new ArchivePreview(a)
                     : new CardPreview(path, "The list of files inside could not be read (unsupported or damaged archive).");
@@ -132,6 +132,35 @@ internal static class Previews
     public static bool IsImage(string path) => Images.Contains(Path.GetExtension(path));
     private static CardPreview Damaged(string path) => new(path, "This document could not be read. It may be damaged, password protected or larger than the preview limit.");
     private static int FirstByte(string path) { using var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); return s.ReadByte(); }
+}
+
+internal sealed class PictureLimitException : Exception;
+
+/// <summary>
+/// The pictures of one document or slide, decoded on the UI thread: a picture used again is decoded once, and both the work (source pixels) and the memory
+/// (decoded pixels) are bounded, because a small file can hold hundreds of very large pictures. Lives as long as the view that shows them.
+/// </summary>
+internal sealed class EmbeddedPictures
+{
+    private readonly Dictionary<byte[], (int Edge, BitmapSource Bitmap)> _shown = new();
+    private long _source = 600_000_000, _decoded = 100_000_000;
+
+    public BitmapSource Decode(byte[] data, int maxEdge)
+    {
+        if (_decoded < 30_000_000) maxEdge = Math.Min(maxEdge, 640);      // many pictures: the later ones are kept smaller rather than left out
+        if (_shown.TryGetValue(data, out var known) && known.Edge >= maxEdge) return known.Bitmap;
+        using (var peek = new MemoryStream(data))
+        {
+            var frame = BitmapDecoder.Create(peek, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+            long pixels = (long)frame.PixelWidth * frame.PixelHeight;
+            if (pixels > _source || _decoded <= 0) throw new PictureLimitException();
+            _source -= pixels;
+        }
+        var bitmap = Previews.DecodeSmall(data, maxEdge);
+        _decoded -= (long)bitmap.PixelWidth * bitmap.PixelHeight;
+        _shown[data] = (maxEdge, bitmap);
+        return bitmap;
+    }
 }
 
 // ================= pictures =================
@@ -186,7 +215,8 @@ internal sealed class ImagePreview : PreviewView
     private static Decoded? Gif(string path)
     {
         using var fs = Open(path);
-        var decoder = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+        // frames are decoded one by one as they are composed below, so the size limits apply before the memory is used
+        var decoder = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat | BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
         if (decoder.Frames.Count < 2) return null;
         static int Query(BitmapMetadata? m, string q, int fallback) { try { return m?.GetQuery(q) is { } v ? Convert.ToInt32(v) : fallback; } catch { return fallback; } }
         var screen = decoder.Metadata;
@@ -194,9 +224,12 @@ internal sealed class ImagePreview : PreviewView
         if (w <= 0 || h <= 0 || (long)w * h > 4_000_000) return null;          // too big to animate: the first frame is shown instead
         var canvas = new byte[w * h * 4];
         var frames = new List<(BitmapSource, int)>();
-        long budget = 200L << 20;
+        long budget = 200L << 20, decode = 100_000_000;
         foreach (var frame in decoder.Frames)
         {
+            if ((long)frame.PixelWidth * frame.PixelHeight > 4_000_000) return null;     // a frame larger than any canvas we animate
+            // the canvas budget does not count the frames' own pixels: huge frames on a tiny screen would all be decoded
+            if (frames.Count > 0 && (decode -= (long)frame.PixelWidth * frame.PixelHeight) < 0) break;
             var md = frame.Metadata as BitmapMetadata;
             int left = Query(md, "/imgdesc/Left", 0), top = Query(md, "/imgdesc/Top", 0), delay = Query(md, "/grctlext/Delay", 10), disposal = Query(md, "/grctlext/Disposal", 1);
             var patch = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
@@ -347,7 +380,7 @@ internal sealed class PdfPreview : PreviewView
     {
         // The renderer gets a Windows stream holding a copy, never a .NET stream: it keeps what it is given until the process ends, and letting go of a
         // .NET object then calls into a runtime that is already gone (DupScout hung or crashed on exit after any PDF). The file is closed again at once.
-        if (new FileInfo(path).Length > MaxBytes) return new CardPreview(path, "This PDF is too large to preview here. Open it in its own program.");
+        if (new FileInfo(path).Length > MaxBytes) return new CardPreview(path, "This PDF is too large to preview here. Open it in another program to look at it.");
         var copy = new InMemoryRandomAccessStream();
         try
         {
@@ -443,6 +476,8 @@ internal sealed class WordPreview : PreviewView
 {
     private readonly FlowDocumentScrollViewer _viewer = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Zoom = 100, MinZoom = 40, MaxZoom = 300 };
 
+    private readonly EmbeddedPictures _pictures = new();
+
     public WordPreview(DocData data)
     {
         var doc = new FlowDocument
@@ -458,7 +493,7 @@ internal sealed class WordPreview : PreviewView
         Element = WithBar(_viewer, Btn("+", "Zoom in", () => Command("ZoomIn")), Btn("−", "Zoom out", () => Command("ZoomOut")), Note("Simplified layout: headers, footnotes and exact page breaks are not shown."));
     }
 
-    private static Block Build(DocBlock block)
+    private Block Build(DocBlock block)
     {
         switch (block)
         {
@@ -498,10 +533,11 @@ internal sealed class WordPreview : PreviewView
             case DocImage i:
                 try
                 {
-                    var bitmap = Previews.DecodeSmall(i.Data, 1240);
+                    var bitmap = _pictures.Decode(i.Data, 1240);
                     var w = i.Width > 0 ? Math.Min(i.Width, 620) : Math.Min(bitmap.PixelWidth, 620);
                     return new BlockUIContainer(new Image { Source = bitmap, Width = w, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left });
                 }
+                catch (PictureLimitException) { return new Paragraph(new Run("[picture left out: this document has too many or too large pictures for the preview]") { Foreground = Brushes.Gray }); }
                 catch (Exception) { return new Paragraph(new Run("[picture in a format that cannot be shown]") { Foreground = Brushes.Gray }); }
             default: return new Paragraph();
         }
@@ -600,13 +636,14 @@ internal sealed class SlidePreview : PreviewView
         var canvas = new Canvas { Width = _deck.Width, Height = _deck.Height, Background = background, ClipToBounds = true };
         bool dark = background is SolidColorBrush c && 0.299 * c.Color.R + 0.587 * c.Color.G + 0.114 * c.Color.B < 110;
         var ink = dark ? Brushes.White : Brushes.Black;
+        var pictures = new EmbeddedPictures();
         foreach (var shape in slide.Shapes)
         {
             var host = new Grid { Width = Math.Max(1, shape.Width), Height = Math.Max(1, shape.Height) };
             if (shape.Fill != null) host.Background = Parse(shape.Fill, Brushes.Transparent);
             if (shape.Picture != null)
             {
-                try { host.Children.Add(new Image { Source = Previews.DecodeSmall(shape.Picture, (int)Math.Clamp(Math.Max(shape.Width, shape.Height) * 2, 64, 1920)), Stretch = Stretch.Fill }); }
+                try { host.Children.Add(new Image { Source = pictures.Decode(shape.Picture, (int)Math.Clamp(Math.Max(shape.Width, shape.Height) * 2, 64, 1920)), Stretch = Stretch.Fill }); }
                 catch (Exception) { host.Children.Add(new TextBlock { Text = "[picture]", Foreground = Brushes.Gray, FontSize = 12 }); }
             }
             if (shape.Text.Count > 0)
@@ -707,7 +744,7 @@ internal sealed class CardPreview : PreviewView
         var said = Note("");
         buttons.Children.Add(Btn("Open in another program", "Open in another program", () =>
         {
-            if (!Results.ResultsActions.OpenExternally(path)) said.Text = "DupScout does not start programs or scripts, and no program may be set up for this type.";
+            if (!Results.ResultsActions.OpenExternally(path)) said.Text = "Not opened: DupScout opens only pictures, video, audio, ordinary documents and archives, and a program must be set up for the type. Use Show in Explorer.";
         }));
         buttons.Children.Add(Btn("Show in Explorer", "Show in Explorer", () => ShellActions.RevealInExplorer(path)));
         foreach (UIElement e in new UIElement[] { glyph, name, meta, why, buttons, said }) panel.Children.Add(e);

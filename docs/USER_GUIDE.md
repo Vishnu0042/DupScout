@@ -68,7 +68,7 @@ Measured accuracy per file type and per kind of change is in [ACCURACY.md](ACCUR
 | PageUp / PageDown | previous / next page, slide or worksheet |
 | I, F11, P, Esc | file information, full screen, pause, leave full screen |
 
-**What you can see.** Pictures (including EXIF rotation, animated GIF, multi-page TIFF), video and audio that Windows can play, PDF (up to 256 MB), Word, Excel and PowerPoint (.docx/.xlsx/.pptx: a readable approximation, not the original layout), text files (encoding detected), RTF/OpenDocument/EPUB (text only), archive listings. For anything else, including the old .doc/.xls/.ppt formats, damaged or password-protected files, a card says why and offers *Open in another program* and *Show in Explorer*. A video Windows has no codec for shows a still frame if ffmpeg is installed.
+**What you can see.** Pictures (including EXIF rotation, animated GIF, multi-page TIFF), video and audio that Windows can play, PDF (up to 256 MB), Word, Excel and PowerPoint (.docx/.xlsx/.pptx: a readable approximation, not the original layout), text files (encoding detected), RTF/OpenDocument/EPUB (text only), archive listings. For anything else, including the old .doc/.xls/.ppt formats, damaged or password-protected files, a card says why and offers *Open in another program* and *Show in Explorer*. *Open in another program* starts only pictures, video, audio, ordinary documents and archives; for anything else use *Show in Explorer*. A video Windows has no codec for shows a still frame if ffmpeg is installed.
 
 **Safety.** Files are moved, never overwritten. If the name is taken, the file gets a number (`name (1).ext`), or is skipped, or you are asked and shown both, as you choose. To another drive, the file is copied, checked byte for byte, and only then removed. A file that is locked, has changed since it was listed, or cannot be moved stays where it is and is listed under *needs attention*.
 
@@ -104,7 +104,7 @@ The **Photos** page is separate from duplicate results: it never reports a copy 
    * Every correction of faces (*Not this person*, *Move to...*, *Assign*, *Not a face*, accepting a suggestion, and the **Delete** key, which removes the selected faces from the person, also for many faces at once) shows an **Undo** bar for 20 seconds. Undo puts back exactly the faces that were touched, or declines if something else has changed since. Only the latest correction can be undone, and it cannot be undone after you close DupScout. **Merge**, renaming, hiding a person and *Group again* are not covered by Undo (a merge can be split again with *Move to new person*). *Read faces again (keeps names)* repairs unreadable face data without losing names.
    * **Not sorted yet** lists faces DupScout could not place (small, turned away, blurred, seen once), with a *Maybe...* suggestion when one resembles a person; nothing is assigned until you say so.
    * **Group again** re-reads all faces after you analysed new photos; your names and corrections are kept.
-4. Privacy: face templates are stored only on this computer, encrypted for your Windows account. *Erase all face and people data* removes templates, groups, names and corrections (albums stay) and the safety copy `dupscout.db.bak-v5-people` that was made before the 5.1 database update. Other safety copies next to the database (`dupscout.db.bak-v1` to `bak-v4`, made when an old database was updated) hold the index of file paths from that older version, not face templates; they are never removed by the app, so delete them yourself (in `%LOCALAPPDATA%\DupScout`, or the `data` folder of the portable version) if you do not want them.
+4. Privacy: face templates are stored only on this computer, encrypted for your Windows account. *Erase all face and people data* removes face boxes, templates, groups, names and corrections (albums stay). It also deletes the older copies of the database that DupScout made next to it (`dupscout.db.bak-v*` from before updates, `dupscout.db.corrupt-*` set aside after damage), because they can hold the same data; whatever only those copies held goes with them. Copies you made yourself, under other names or elsewhere, are not touched. If the data could not be wiped from disk (for example another window holds the database), DupScout says so; erase again.
 Close relatives and look-alikes can end up in one group (measured: two brothers did): use *Move to new person* to split them. Details and numbers: [V5_PEOPLE_REPORT.md](V5_PEOPLE_REPORT.md).
 
 ### Photo quality filter (Photos > Browse)
@@ -119,6 +119,7 @@ The quality box lists photos that look **blurry**, **too dark** or **over-expose
 ## Scheduling
 Save a scan as a *scheduled scan* (every N hours). It runs while DupScout is open, and you can additionally register a per-user
 Windows Task Scheduler entry (no admin needed) that starts `DupScout.exe --scheduled "<name>"`. Everything stays offline.
+The Task Scheduler entry is not offered when DupScout runs from a removable or network drive, or as a portable copy on another drive than Windows: another drive can later get the same letter. The schedule still runs while DupScout is open; an entry made earlier is not changed.
 
 Since 5.1.1 a scheduled scan whose name contains \ / : * ? < > | % or a double quote cannot be registered with Windows Task Scheduler (rename it); an older schedule with such a name keeps working until you edit it. Files that run programs (for example .exe, .lnk, scripts and macro documents) are no longer opened from the results or compare windows; open them from Explorer if you really mean to.
 
@@ -128,7 +129,7 @@ Since 5.1.1 a scheduled scan whose name contains \ / : * ? < > | % or a double q
   the program uses `data\` (if that folder cannot be created, e.g. a read-only location, it falls back to `%LOCALAPPDATA%\DupScout`).
   Delete the extracted folder and everything goes with it.
 * The **review folder** (default `C:\Users\<you>\DuplicateReview`, Settings → Review folder) is separate in both cases.
-* Settings → *Clear index and cache* wipes the index only. Nothing is written into scanned folders.
+* Settings → *Clear index and cache* wipes the scan index, results, history and cached fingerprints, and deletes the older database copies (`dupscout.db.bak-v*`, `dupscout.db.corrupt-*`). Albums, people names and corrections (with the photo paths they refer to) and the review folder history are kept. Nothing is written into scanned folders.
 
 ## Known limits (honest list)
 If a safety copy of the database cannot be completed (for example the disk is full) a half-written `dupscout.db.bak-vN.partial` could be left next to the database in versions before 5.1.2; it contains file paths and can be deleted.

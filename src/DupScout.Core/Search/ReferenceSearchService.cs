@@ -237,7 +237,7 @@ public sealed class ReferenceSearchService
                 var simPool = candidates.Where(f => f.Category == reference.Category && !matches.ContainsKey(f.Id) && !bad.ContainsKey(f.Id)).ToList();
                 if (reference.Category is FileCategory.Video or FileCategory.Audio) simPool = await DurationPrefilter(reference, simPool, gate, limits, control, run, warnings, ct);
                 simCands = simPool.Count;
-                bool? refArchiveOk = null;
+                (bool? Ok, string? Digest)? refData = null;
                 foreach (var a in usable)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -277,15 +277,16 @@ public sealed class ReferenceSearchService
                         var (cls, note) = MatchClassifier.Classify(a.Kind, p, kept);
                         if (a.Kind == "archive" && cls == MatchClass.ContentEquivalent)
                         {
-                            // listing equality is not enough: the member data of both archives must match the listed CRCs
-                            refArchiveOk ??= ArchiveVerifier.VerifyMembers(reference.Path, ct);
-                            var candOk = refArchiveOk == true ? ArchiveVerifier.VerifyMembers(file.Path, ct) : null;
-                            if (refArchiveOk != true || candOk != true)
+                            // listing equality is not enough: the member data of both archives must match the listed CRCs, and each other
+                            refData ??= ArchiveVerifier.DataDigest(reference.Path, ct);
+                            var cand = refData.Value.Ok == true ? ArchiveVerifier.DataDigest(file.Path, ct) : default;
+                            if (refData.Value.Ok != true || cand.Ok != true || cand.Digest != refData.Value.Digest)
                             {
                                 cls = MatchClass.NeedsVerification;
-                                note += candOk == false || refArchiveOk == false
+                                note += cand.Ok == false || refData.Value.Ok == false
                                     ? " The member lists match but the stored data of an archive does not match its own listing (damaged or altered); not counted as the same content."
-                                    : " The member lists match but the data could not be verified (encrypted or very large archive).";
+                                    : cand.Ok != true ? " The member lists match but the data could not be verified (encrypted or very large archive)."
+                                    : " The member lists match (size and CRC) but the data is different; not counted as the same content.";
                             }
                         }
                         var m = new RefMatch(file, cls, p.Relation, MatchClassifier.MethodFor(a.Kind), p.Score, note, "Analysed (" + a.Kind + ")");

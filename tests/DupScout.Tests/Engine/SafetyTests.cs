@@ -22,7 +22,7 @@ public class SafetyTests
             if (f.Contains(@"\obj\") || f.Contains(@"\bin\")) continue;
             if (Path.GetFileName(f) == "QuarantineService.cs") continue;
             if (Path.GetFileName(f) == "ModelStore.cs" && f.Contains(@"\DupScout.Core\Ai\")) continue;   // deletes only inside the models folder (DeleteDir refuses anything else; see ModelManagementTests)
-            if (Path.GetFileName(f) == "Database.cs" && f.Contains(@"\Storage\") && File.ReadAllText(f).Split("File.Delete(").Length == 2 && File.ReadAllText(f).Contains("bak-v5-people")) continue;   // exactly one delete: DeletePeopleBackup (two exact names next to the database; see QuarantineReviewFixTests)
+            if (Path.GetFileName(f) == "Database.cs" && f.Contains(@"\Storage\") && File.ReadAllText(f).Split("File.Delete(").Length == 2 && File.ReadAllText(f).Contains("bak-v5-people")) continue;   // exactly one delete: the copies of the database that DupScout itself made (bak-v*, bak-v5-people, corrupt-*), exact names only; see ServiceFindingsTests
             var lines = File.ReadAllLines(f);
             for (int i = 0; i < lines.Length; i++) if (pattern.IsMatch(lines[i])) offenders.Add($"{Path.GetFileName(f)}:{i + 1}: {lines[i].Trim()}");
         }

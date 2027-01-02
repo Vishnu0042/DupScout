@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using DupScout.Core.Infrastructure;
 using Microsoft.Data.Sqlite;
 
@@ -192,19 +193,29 @@ public sealed class Database
     }
 
     /// <summary>
-    /// Removes the safety copy that holds the face/people rows from before the 5.0 to 5.1 update (<c>dupscout.db.bak-v5-people</c>, and a half-written <c>.partial</c> of it). "Erase all face and people data"
-    /// calls this, otherwise the erased data would live on in the copy. Only these two exact names next to the database are touched; the older <c>.bak-v1..v4</c> copies predate face data and stay.
+    /// Removes the older copies of this database that DupScout itself made: the safety copies from before an update (<c>dupscout.db.bak-v1</c> to <c>bak-v5</c>, <c>bak-v5-people</c>, and half-written
+    /// <c>.partial</c> ones) and the damaged databases it moved aside (<c>dupscout.db.corrupt-yyyyMMddHHmmss</c>), with their -wal / -shm / -journal files. "Erase all face and people data" and
+    /// "Clear the scan index" call this, otherwise what they promise to remove would live on in a copy. Only these exact names next to the database are touched. False when one could not be removed.
     /// </summary>
-    public void DeletePeopleBackup()
+    public bool DeleteOldCopies()
     {
-        foreach (var f in new[] { Path + ".bak-v5-people", Path + ".bak-v5-people.partial" }) RemoveSafetyFile(f);
+        var full = System.IO.Path.GetFullPath(Path);
+        var ours = new Regex("^" + Regex.Escape(System.IO.Path.GetFileName(full)) + @"\.(bak-v\d+(-people)?(\.partial)?|corrupt-\d{14})(-wal|-shm|-journal)?\z", RegexOptions.IgnoreCase);
+        bool all = true;
+        try
+        {
+            foreach (var f in Directory.GetFiles(System.IO.Path.GetDirectoryName(full)!))
+                if (ours.IsMatch(System.IO.Path.GetFileName(f))) all &= RemoveSafetyFile(f);
+        }
+        catch (Exception ex) { _log.Warn("Could not list the old database copies: " + ex.Message); return false; }
+        return all;
     }
 
-    /// <summary>The only place of this class that deletes a file; callers pass a safety copy of this database (<c>.bak-*</c> or its <c>.partial</c>) and nothing else.</summary>
-    private void RemoveSafetyFile(string f)
+    /// <summary>The only place of this class that deletes a file; callers pass a copy of this database that DupScout made (<c>.bak-*</c>, <c>.corrupt-*</c> or their side files) and nothing else.</summary>
+    private bool RemoveSafetyFile(string f)
     {
-        try { if (File.Exists(f)) File.Delete(f); }
-        catch (Exception ex) { _log.Warn("Could not remove the safety copy " + System.IO.Path.GetFileName(f) + ": " + ex.Message); }
+        try { if (File.Exists(f)) File.Delete(f); return true; }
+        catch (Exception ex) { _log.Warn("Could not remove the database copy " + System.IO.Path.GetFileName(f) + ": " + ex.Message); return false; }
     }
 
     private static bool HasColumn(SqliteConnection c, string table, string column, SqliteTransaction tx)

@@ -91,7 +91,8 @@ internal sealed class XlsxExtractor : ITextExtractor
                 else if (r.LocalName == "si")
                 {
                     chars += cur.Length;
-                    if (chars > DocLimits.MaxChars) break;                       // later indexes resolve to nothing
+                    // later indexes resolve to nothing: the text is incomplete and must never count as "same text"
+                    if (chars > DocLimits.MaxChars) { sink.InputCut = true; break; }
                     list.Add(cur.ToString());
                 }
             }
@@ -100,6 +101,8 @@ internal sealed class XlsxExtractor : ITextExtractor
         }
         return list;
     }
+
+    private const int MaxValueChars = 65_536;        // Excel holds at most 32,767 characters in a cell
 
     private static void ReadSheet(Stream s, List<string> sst, TextSink sink)
     {
@@ -123,11 +126,13 @@ internal sealed class XlsxExtractor : ITextExtractor
                         if (type == "s") { if (int.TryParse(v.ToString(), out int i) && i >= 0 && i < sst.Count) sink.Append(sst[i]); }
                         else if (type is null or "n" or "str" or "d") sink.Append(v.ToString());
                         sink.Space();
+                        type = null; v.Clear();        // used once: closing tags of nested cells must not copy and parse it again
                     }
                     else if (r.LocalName == "row") sink.Break();
                     break;
                 case XmlNodeType.Text: case XmlNodeType.CDATA: case XmlNodeType.SignificantWhitespace: case XmlNodeType.Whitespace:
-                    if (inV) v.Append(r.Value); else if (inT) sink.Append(r.Value);
+                    if (inV) { if (v.Length + r.Value.Length <= MaxValueChars) v.Append(r.Value); else sink.InputCut = true; }
+                    else if (inT) sink.Append(r.Value);
                     break;
             }
         }

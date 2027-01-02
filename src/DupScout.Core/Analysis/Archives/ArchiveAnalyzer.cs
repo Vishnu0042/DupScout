@@ -17,7 +17,7 @@ public sealed class ArchiveAnalyzer : IContentAnalyzer
     public const double MinOverlap = 0.80;
 
     public string Kind => "archive";
-    public int Version => 1;
+    public int Version => 2;      // 2: tar members of other types are listed; older cached listings hid them
     public FileCategory Category => FileCategory.Archive;
 
     public bool Supports(string ext) => FileTypes.Archives.Contains(ext);

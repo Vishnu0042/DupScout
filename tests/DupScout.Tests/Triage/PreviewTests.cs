@@ -229,6 +229,16 @@ public class PreviewTests : IDisposable
     }
 
     [Fact]
+    public void Audio_is_opened_by_starting_it_not_by_pausing_it()
+    {
+        // a paused audio-only MediaElement reports "opened" only after as long as the recording lasts, so long files never became playable
+        var root = AppContext.BaseDirectory;
+        while (root != null && !Directory.Exists(Path.Combine(root, "src", "DupScout.App"))) root = Path.GetDirectoryName(root);
+        Assert.NotNull(root);
+        Assert.Contains("if (isVideo) Player.Pause(); else Player.Play();", File.ReadAllText(Path.Combine(root, "src", "DupScout.App", "Compare", "MediaPane.xaml.cs")));
+    }
+
+    [Fact]
     public void The_app_ends_without_unloading_native_libraries()
     {
         // letting Windows unload them hung DupScout inside the graphics driver after a PDF preview; removing this line brings the hang back

@@ -59,6 +59,40 @@ public sealed class FileEnumerator(ScanOptions options, ILog log)
         await Task.WhenAll(tasks);
     }
 
+    /// <summary>
+    /// A link that ends on a computer or share other than the one it is on. Read from the stored link targets, one hop at a time, without opening them:
+    /// following such a link would connect there with the user's Windows sign-in. A chain that cannot be read counts as leading away.
+    /// </summary>
+    private static bool LeadsToAnotherComputer(string link, bool isDirectory)
+    {
+        try
+        {
+            var share = System.IO.Path.GetPathRoot(link);
+            var p = link;
+            for (int hop = 0; hop < 32; hop++)
+            {
+                // first the link itself; afterwards every part of where it leads, top down, so a second link further up is seen before anything beyond it is touched
+                var root = System.IO.Path.GetPathRoot(p)!;
+                var parts = p[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+                var cur = root; string? next = null;
+                for (int i = 0; i < parts.Length && next == null; i++)
+                {
+                    cur = System.IO.Path.Combine(cur, parts[i]);
+                    if (hop == 0 && i < parts.Length - 1) continue;
+                    var target = i < parts.Length - 1 || isDirectory ? new DirectoryInfo(cur).LinkTarget : new FileInfo(cur).LinkTarget;
+                    if (target == null || target.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase)) continue;   // a mounted local volume
+                    next = ProtectedPaths.Full(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(cur)!, target));
+                    if (i < parts.Length - 1) next = System.IO.Path.Combine(next, System.IO.Path.Combine(parts[(i + 1)..]));
+                }
+                if (next == null) return false;
+                p = next;
+                if (ProtectedPaths.IsOtherComputer(p) && !string.Equals(System.IO.Path.GetPathRoot(p), share, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return true;
+        }
+        catch { return true; }
+    }
+
     private void ProcessDirectory(string dir, ChannelWriter<FileRecord> output, Action<string> enqueue,
         System.Collections.Concurrent.ConcurrentDictionary<string, byte> visitedLinks, CancellationToken ct)
     {
@@ -73,6 +107,7 @@ public sealed class FileEnumerator(ScanOptions options, ILog log)
                 ct.ThrowIfCancellationRequested();
                 if (!options.IncludeHidden && (e.Attr & FileAttributes.Hidden) != 0) { Skip(e.IsDir ? "Hidden folders" : "Hidden files"); continue; }
                 if (e.IsDir && !options.Recursive) continue;
+                if (e.Name.EndsWith('.') || e.Name.EndsWith(' ')) { Skip("Names ending in a dot or a space (Windows cannot open them safely)"); continue; }
                 if (e.IsDir)
                 {
                     if (options.ExcludeSystemFolders && (ProtectedPaths.IsProtectedDirectoryName(e.Name) || (e.Attr & FileAttributes.System) != 0)) { Skip("System / protected folders"); continue; }
@@ -80,6 +115,7 @@ public sealed class FileEnumerator(ScanOptions options, ILog log)
                     if ((e.Attr & FileAttributes.ReparsePoint) != 0)
                     {
                         if (!options.FollowReparsePoints) { Skip("Folder links / junctions (not followed)"); continue; }
+                        if (LeadsToAnotherComputer(sub, isDirectory: true)) { Skip("Links that lead to another computer"); continue; }
                         string target;
                         try { target = Full(Directory.ResolveLinkTarget(sub, true)?.FullName ?? sub); } catch { continue; }
                         if (!visitedLinks.TryAdd(target, 0)) { Skip("Folder links already visited (loop guard)"); continue; }       // symlink/junction loop guard
@@ -91,6 +127,7 @@ public sealed class FileEnumerator(ScanOptions options, ILog log)
                     continue;
                 }
                 if ((e.Attr & FileAttributes.ReparsePoint) != 0 && !options.FollowReparsePoints) { Skip("File links (not followed)"); continue; }
+                if ((e.Attr & FileAttributes.ReparsePoint) != 0 && LeadsToAnotherComputer(System.IO.Path.Combine(dir, e.Name), isDirectory: false)) { Skip("Links that lead to another computer"); continue; }
                 if (options.ExcludeSystemFolders && (e.Attr & FileAttributes.System) != 0) { Skip("System files"); continue; }
                 if (e.Name.EndsWith(Quarantine.QuarantineService.PartialSuffix, StringComparison.OrdinalIgnoreCase)) { Skip("DupScout's own unfinished temporary copies"); continue; }
                 if ((e.Attr & CloudMask) != 0) { Interlocked.Increment(ref _skippedCloud); Skip("Online-only cloud files (not downloaded)"); continue; }

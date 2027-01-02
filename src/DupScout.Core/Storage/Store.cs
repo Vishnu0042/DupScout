@@ -108,14 +108,34 @@ public sealed partial class Store : IDisposable
         lock (_wLock) { using var c = _w.CreateCommand(); c.CommandText = "DELETE FROM scans WHERE id=@i"; c.Parameters.AddWithValue("@i", id); c.ExecuteNonQuery(); }
     }
 
-    /// <summary>Drops the whole index/cache/results. Quarantine journal is kept.</summary>
-    public void ClearIndex()
+    /// <summary>
+    /// Drops the whole index/cache/results, and the older database copies that still hold them. Quarantine journal is kept.
+    /// False when the index was cleared but some of the removed data could not be wiped from disk (the database is in use, disk full, a copy cannot be deleted).
+    /// </summary>
+    public bool ClearIndex()
     {
-        lock (_wLock)
+        bool wiped;
+        lock (_wLock) wiped = DeleteAndWipe(() => Database.Exec(_w, "DELETE FROM ref_matches; DELETE FROM ref_searches; DELETE FROM group_members; DELETE FROM groups; DELETE FROM features; DELETE FROM files; DELETE FROM scans;"));
+        return _db.DeleteOldCopies() && wiped;
+    }
+
+    /// <summary>
+    /// Runs a delete so that the removed rows do not stay readable in the file: freed cells are zeroed, the database is rewritten and the write-ahead log is emptied AFTER the rewrite
+    /// (VACUUM writes through the log, so a checkpoint before it left the old pages in the main file). Call with the write lock held. False when SQLite could not finish the wipe.
+    /// </summary>
+    private bool DeleteAndWipe(Action delete)
+    {
+        var before = Convert.ToInt64(Database.Scalar(_w, "PRAGMA secure_delete") ?? 0L);
+        Database.Exec(_w, "PRAGMA secure_delete=ON");
+        try
         {
-            Database.Exec(_w, "DELETE FROM ref_matches; DELETE FROM ref_searches; DELETE FROM group_members; DELETE FROM groups; DELETE FROM features; DELETE FROM files; DELETE FROM scans;");
-            Database.Exec(_w, "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+            delete();
+            bool rewritten = true;
+            try { Database.Exec(_w, "VACUUM"); } catch (SqliteException) { rewritten = false; }
+            try { return Convert.ToInt64(Database.Scalar(_w, "PRAGMA wal_checkpoint(TRUNCATE)")) == 0 && rewritten; }      // first column: 1 = another connection kept it from finishing
+            catch (SqliteException) { return false; }
         }
+        finally { Database.Exec(_w, "PRAGMA secure_delete=" + before); }
     }
 
     // ---------- files ----------

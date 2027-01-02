@@ -6,3 +6,7 @@ namespace DupScout.Tests;
 /// </summary>
 [CollectionDefinition("EmbeddingConfig", DisableParallelization = true)]
 public sealed class EmbeddingConfigCollection { }
+
+// wall-clock limits mean nothing while hundreds of other tests share the processor
+[CollectionDefinition("Timing", DisableParallelization = true)]
+public class TimingCollection { }

@@ -59,7 +59,9 @@ public partial class MediaPane : UserControl
         {
             Player.Source = new Uri(path);
             Player.IsMuted = true;
-            Player.Pause();                    // Manual behaviour: loads the first frame without playing
+            // Manual behaviour: Pause() loads a video's first frame. An audio-only file loaded that way reports "opened" only after as long as it lasts,
+            // so it is started (still muted) and paused as soon as it opens.
+            if (isVideo) Player.Pause(); else Player.Play();
             _timer.Start();
         }
         catch (Exception ex) { ShowError("This file could not be opened for preview: " + ex.Message); }
@@ -93,8 +95,12 @@ public partial class MediaPane : UserControl
         Opened?.Invoke();
     }
 
-    private void Player_MediaOpened(object sender, RoutedEventArgs e) =>
+    private void Player_MediaOpened(object sender, RoutedEventArgs e)
+    {
+        if (!_isVideo) { Player.Pause(); Player.Position = TimeSpan.Zero; }
         OnOpened(Player.NaturalDuration.HasTimeSpan ? Player.NaturalDuration.TimeSpan : TimeSpan.Zero);
+        Player.IsMuted = MuteButton.IsChecked == true;
+    }
 
     private void Player_MediaFailed(object? sender, ExceptionRoutedEventArgs e) =>
         ShowError("This file cannot be previewed here (Windows has no codec for it). " + ErrorHint);
@@ -118,7 +124,8 @@ public partial class MediaPane : UserControl
         _playing = play;
         try
         {
-            if (play) Player.Play(); else Player.Pause();
+            // pausing before the file has opened stops it from ever opening
+            if (play) Player.Play(); else if (_opened) Player.Pause();
         }
         catch { }
         PlayGlyph.Text = play ? "" : "";
@@ -159,7 +166,7 @@ public partial class MediaPane : UserControl
     {
         if (Player == null || MuteGlyph == null) return;     // raised while the XAML is still loading
         bool muted = MuteButton.IsChecked == true;
-        Player.IsMuted = muted;
+        Player.IsMuted = muted || !_opened;   // nothing is heard before the file has opened and been paused
         MuteGlyph.Text = muted ? "" : "";
     }
 }

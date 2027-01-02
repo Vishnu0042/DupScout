@@ -12,11 +12,13 @@ public sealed class TextDiffResult
 {
     public List<TextDiffRow> Rows { get; } = new();
     public bool TooLarge { get; set; }
+    /// <summary>Only the first part of at least one text was read: the rows say nothing about the rest.</summary>
+    public bool Partial { get; set; }
     public string? Reason { get; set; }
     public int ChangedLines { get; set; }
     public int OnlyInA { get; set; }
     public int OnlyInB { get; set; }
-    public bool Identical => !TooLarge && ChangedLines == 0 && OnlyInA == 0 && OnlyInB == 0;
+    public bool Identical => !TooLarge && !Partial && ChangedLines == 0 && OnlyInA == 0 && OnlyInB == 0;
 }
 
 /// <summary>
@@ -144,29 +146,33 @@ public static class TextCompare
     const int MaxChars = 4_000_000;
     static readonly HashSet<string> Plain = new(StringComparer.OrdinalIgnoreCase) { ".txt", ".csv", ".md", ".log", ".json", ".xml", ".ini", ".tsv" };
 
-    /// <summary>Lines of a text or document file (plain formats read directly, others through the shared extractor). Null when no text can be read.</summary>
-    public static string[]? LoadLines(string path)
+    /// <summary>Lines of a text or document file (plain formats read directly, others through the shared extractor). Null when no text can be read.
+    /// <paramref name="cut"/> says the lines are only the first part of the text.</summary>
+    public static string[]? LoadLines(string path, out bool cut)
     {
-        string? text;
-        try { text = Plain.Contains(System.IO.Path.GetExtension(path)) ? ReadPlain(path) : DocumentText.TryExtract(path, MaxChars); }
+        string? text; cut = false;
+        try { text = Plain.Contains(System.IO.Path.GetExtension(path)) ? ReadPlain(path, out cut) : DocumentText.TryExtract(path, MaxChars, out cut); }
         catch { text = null; }
         return text?.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
     }
 
-    static string ReadPlain(string path)
+    static string ReadPlain(string path, out bool cut)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var r = new StreamReader(fs, Encoding.UTF8, true);
         var buf = new char[MaxChars];
         int n = r.ReadBlock(buf, 0, buf.Length);
+        cut = r.Peek() >= 0;
         return new string(buf, 0, n);
     }
 
     /// <summary>Loads both files and diffs them. Reason explains a failure to read.</summary>
     public static TextDiffResult Compare(string pathA, string pathB, CancellationToken ct = default)
     {
-        var a = LoadLines(pathA); var b = LoadLines(pathB);
+        var a = LoadLines(pathA, out var cutA); var b = LoadLines(pathB, out var cutB);
         if (a == null || b == null) return new TextDiffResult { TooLarge = true, Reason = "The text of " + (a == null ? "the first" : "the second") + " file could not be read." };
-        return Diff(a, b, ct: ct);
+        var result = Diff(a, b, ct: ct);
+        result.Partial = cutA || cutB;
+        return result;
     }
 }

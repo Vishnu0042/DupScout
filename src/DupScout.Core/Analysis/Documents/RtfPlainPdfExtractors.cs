@@ -1,6 +1,10 @@
+using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Exceptions;
+using UglyToad.PdfPig.Filters;
+using UglyToad.PdfPig.Tokens;
 
 namespace DupScout.Core.Analysis.Documents;
 
@@ -140,6 +144,102 @@ internal sealed class RtfExtractor : ITextExtractor
     private static int Hex(int c) => c is >= '0' and <= '9' ? c - '0' : c is >= 'a' and <= 'f' ? c - 'a' + 10 : c is >= 'A' and <= 'F' ? c - 'A' + 10 : 0;
 }
 
+/// <summary>
+/// Bounds what PdfPig decompresses (it has no limit of its own): the size of each decoded stream and of all of them together.
+/// It cannot bound the time spent on a page: PdfPig asks for filters once per compressed stream and then reuses the decoded bytes, so forms
+/// that draw forms give no opportunity to stop in between.
+/// </summary>
+internal sealed class BoundedPdfFilters(TextSink sink) : IFilterProvider
+{
+    private const long MaxStreamDecoded = 128L << 20;    // one stream after one filter (parsed, it takes many times that)
+    private const long MaxAllDecoded = 1L << 30;         // all decoded streams of a document together
+    private readonly IFilterProvider _inner = DefaultFilterProvider.Instance;
+    private long _all;
+    private TextSink Sink => sink;
+
+    public IReadOnlyList<IFilter> GetFilters(DictionaryToken dictionary) => Wrap(_inner.GetFilters(dictionary));
+    public IReadOnlyList<IFilter> GetNamedFilters(IReadOnlyList<NameToken> names) => Wrap(_inner.GetNamedFilters(names));
+    public IReadOnlyList<IFilter> GetAllFilters() => _inner.GetAllFilters();
+
+    private IReadOnlyList<IFilter> Wrap(IReadOnlyList<IFilter> filters)
+    {
+        sink.Check();
+        return filters.Select(f => (IFilter)new Bounded(f, this)).ToList();
+    }
+
+    private void Count(long bytes)
+    {
+        if (bytes > MaxStreamDecoded || (_all += bytes) > MaxAllDecoded) Refuse("PDF streams decode to too much data");
+    }
+
+    private void Refuse(string why)
+    {
+        sink.InputCut = true;       // in case the library swallows the exception and goes on: the text must not count as complete
+        throw new InvalidDataException(why);
+    }
+
+    private sealed class Bounded(IFilter inner, BoundedPdfFilters owner) : IFilter
+    {
+        public bool IsSupported => inner.IsSupported;
+
+        public Memory<byte> Decode(Memory<byte> input, DictionaryToken dictionary, IFilterProvider provider, int index)
+        {
+            owner.Sink.Check();
+            // measure first where the output can be many times the input, so a bomb is never built
+            long expected = inner.GetType().Name switch { "FlateFilter" => Inflated(input), "RunLengthFilter" => RunLength(input.Span), "LzwFilter" => LzwLength(input.Span), _ => 0 };
+            if (expected > MaxStreamDecoded) owner.Refuse("PDF streams decode to too much data");
+            var output = inner.Decode(input, dictionary, provider, index);
+            owner.Count(output.Length);
+            return output;
+        }
+    }
+
+    private static long Inflated(Memory<byte> input)
+    {
+        if (input.Length <= 2 || !MemoryMarshal.TryGetArray<byte>(input, out var a)) return 0;
+        long total = 0; var buffer = new byte[65536];
+        try
+        {
+            using var inflate = new DeflateStream(new MemoryStream(a.Array!, a.Offset + 2, a.Count - 2, false), CompressionMode.Decompress);   // after the zlib header
+            int r;
+            while (total <= MaxStreamDecoded && (r = inflate.Read(buffer)) > 0) total += r;
+        }
+        catch (InvalidDataException) { }       // damaged: PdfPig gets no further than this either
+        return total;
+    }
+
+    private static long RunLength(ReadOnlySpan<byte> b)
+    {
+        long total = 0;
+        for (int i = 0; i < b.Length && b[i] != 128;)
+            if (b[i] < 128) { total += b[i] + 1; i += b[i] + 2; } else { total += 257 - b[i]; i += 2; }
+        return total;
+    }
+
+    /// <summary>The decoded length of LZW data: only the length of each dictionary entry is tracked.</summary>
+    private static long LzwLength(ReadOnlySpan<byte> b)
+    {
+        var length = new int[4096];
+        for (int i = 0; i < 256; i++) length[i] = 1;
+        long total = 0, bits = 0; int have = 0, size = 9, next = 258, previous = -1;
+        foreach (var x in b)
+        {
+            bits = (bits << 8 | x) & 0xFFFFFF; have += 8;
+            while (have >= size)
+            {
+                int code = (int)(bits >> (have - size)) & ((1 << size) - 1); have -= size;
+                if (code == 256) { size = 9; next = 258; previous = -1; continue; }
+                if (code == 257 || total > MaxStreamDecoded) return total;
+                if (previous >= 0 && next < 4096) { length[next] = length[previous] + 1; next++; }
+                total += length[code];
+                previous = code;
+                if (next + 1 >= 1 << size && size < 12) size++;
+            }
+        }
+        return total;
+    }
+}
+
 /// <summary>PDF text via PdfPig (pure managed). Encrypted / unreadable => false.</summary>
 internal sealed class PdfExtractor : ITextExtractor
 {
@@ -149,7 +249,7 @@ internal sealed class PdfExtractor : ITextExtractor
         if (file.Length > DocLimits.MaxPdfBytes) return false;
         try
         {
-            using var doc = PdfDocument.Open(file, new ParsingOptions { UseLenientParsing = true, SkipMissingFonts = true });
+            using var doc = PdfDocument.Open(file, new ParsingOptions { UseLenientParsing = true, SkipMissingFonts = true, FilterProvider = new BoundedPdfFilters(sink) });
             int pages = Math.Min(doc.NumberOfPages, DocLimits.MaxPdfPages);
             if (doc.NumberOfPages > pages) sink.InputCut = true;
             for (int i = 1; i <= pages && !sink.Full; i++)

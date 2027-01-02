@@ -2,6 +2,36 @@
 
 Versions before 5.3.0 were released privately; dates are those of the release builds.
 
+## 5.3.1
+
+A security and bug-fix release. Everyone on 5.3.0 should update.
+
+### Security
+* *Open* actions hand only known harmless file types to Windows (*Match a reference* asks before opening anything else), and a name Windows could complete with another extension is never opened. A crafted file name could otherwise run a program.
+* Windows programs (schtasks, Explorer) are started by their full path.
+* Review-folder records are no longer trusted: an imported or edited record cannot restore a file into a startup or system folder, move files from outside the review folder (also through folder links), or make the program contact another computer without you asking.
+* An exact duplicate is moved only after the copy that stays has been read again and still has the same content.
+* Files and folders whose names end in a dot or a space are skipped, so one can no longer stand in for its neighbour.
+* Shortening a long file name for the review folder keeps its extension.
+* Copies to another drive keep the "downloaded from the internet" mark.
+* Many crafted documents, archives, PDFs and pictures that could use gigabytes of memory or hang a scan or preview are now limited, cut (and marked as cut) or refused. Some crafted PDFs can still keep one scan busy.
+* Archives are reported as having the same content only after the file data inside them has been compared.
+* *Erase* and *Clear* also remove old database copies that still held the erased data.
+* Model import, downloads and scheduled scans refuse links and removable drives that could redirect them.
+* Comparing documents no longer calls them identical when only the first part was read.
+* The bundled .NET runtime is 10.0.16.
+
+### Changed
+* The first scan after updating reads documents and archives again.
+* Scans that find matching archives take longer, because the files inside are compared. An archive that cannot be opened is shown as a possible match.
+* Moving exact duplicates reads the kept copy once more.
+* An earlier review folder on a network share that was replaced before this update needs to be selected once in Settings to put its files back; later changes are remembered.
+* With *Follow shortcuts* on, links that lead to another computer are no longer followed.
+* A portable copy that is not on the Windows drive cannot register a scheduled task; the schedule still runs while DupScout is open.
+
+### Fixed
+* Audio files stayed on "0:00 / 0:00" in previews for as long as the recording lasts.
+
 ## 5.3.0
 
 ### Added

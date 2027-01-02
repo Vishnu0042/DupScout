@@ -17,6 +17,20 @@ namespace DupScout.Core.Compare;
 /// </summary>
 public static class ImageComparer
 {
+    /// <summary>
+    /// The size the other picture is decoded at: never more than 40 megapixels, whatever the shapes of the two pictures are. Both sides shrink alike, so that no detail
+    /// is lost in one direction only; only a side that is already at its 8 px floor leaves the other one to give.
+    /// </summary>
+    public static (int W, int H) BoundedDecodeSize(int w, int h)
+    {
+        const int Max = 40_000_000;
+        if ((long)w * h <= Max) return (w, h);
+        double k = Math.Sqrt(Max / ((double)w * h));
+        w = Math.Max(8, (int)(w * k)); h = Math.Max(8, (int)(h * k));
+        if ((long)w * h > Max) { if (h > w) h = Max / w; else w = Max / h; }
+        return (w, h);
+    }
+
     const int DetMax = 960, DetMin = 256;
     const double RatioTest = 0.78;
     const int MinInliersSim = 16, MinInliersHom = 24;
@@ -162,10 +176,12 @@ public static class ImageComparer
         fs = Math.Min(fs, 1.0 / Math.Max(1.0, mScale));
         fs = Math.Max(fs, Math.Min(1.0, (double)Math.Min(refLong, 256) / refLong));
         int fw = Math.Max(8, (int)Math.Round(refHdr.Width * fs)), fh = Math.Max(8, (int)Math.Round(refHdr.Height * fs));
-        fs = (double)fw / refHdr.Width;
+        // not when the 8 px floor set the width: a 1 px wide picture then got scale 8, and the other picture was decoded at its full height
+        if (fw == (int)Math.Round(refHdr.Width * fs)) fs = (double)fw / refHdr.Width;
 
         double od = Math.Min(1.0, fs * mScale);
         int ow = Math.Max(8, (int)Math.Round(othHdr.Width * od)), oh = Math.Max(8, (int)Math.Round(othHdr.Height * od));
+        (ow, oh) = BoundedDecodeSize(ow, oh);
 
         var othTask = Task.Run(() => DecodeBgr(othPath, ow, oh), ct);
         using var refBgr = DecodeBgr(refPath, fw, fh);

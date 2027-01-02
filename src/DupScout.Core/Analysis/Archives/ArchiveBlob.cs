@@ -41,7 +41,7 @@ public static class ArchiveBlob
 }
 
 /// <summary>One listed archive member. Names are plain strings: never used as paths.</summary>
-internal readonly record struct ArchEntry(string Name, long Size, uint Crc, bool IsDir);
+internal readonly record struct ArchEntry(string Name, long Size, uint Crc, bool IsDir, byte[]? Sha = null);   // Sha: only when asked for, TAR and single streams
 
 internal static class ArchiveFeatureBuilder
 {
@@ -81,7 +81,8 @@ internal static class ArchiveFeatureBuilder
     private static string NormalizeName(string n)
     {
         n = n.Replace('\\', '/');
-        while (n.StartsWith("./", StringComparison.Ordinal)) n = n[2..];
-        return n.TrimStart('/').ToLowerInvariant();
+        int skip = 0;      // one cut at the end: cutting the name once per "./" copied a long name hundreds of thousands of times
+        while (n.AsSpan(skip).StartsWith("./")) skip += 2;
+        return n[skip..].TrimStart('/').ToLowerInvariant();
     }
 }

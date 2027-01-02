@@ -85,8 +85,37 @@ internal static class TextFeatures
         return new DocumentFeatures(hash, chars, words.Count, truncated, sig);
     }
 
+    private const int MaxMarks = 30;      // Unicode's "stream-safe" limit on combining marks in a row; real text has a handful
+
+    /// <summary>
+    /// Normalising sorts each run of combining marks, and the sort is quadratic: one crafted run of a few million marks took hours, with no way
+    /// to cancel. A combining grapheme joiner after every 30 marks ends the run without dropping any text.
+    /// </summary>
+    private static string BreakMarkRuns(string s)
+    {
+        StringBuilder? sb = null; int run = 0, copied = 0;
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i]; int start = i; UnicodeCategory cat;
+            if (char.IsSurrogate(c))
+            {
+                if (!char.IsHighSurrogate(c) || i + 1 >= s.Length || !char.IsLowSurrogate(s[i + 1])) continue;   // a lone one is dropped later: it does not end a run
+                cat = CharUnicodeInfo.GetUnicodeCategory(char.ConvertToUtf32(c, s[++i]));
+            }
+            else cat = CharUnicodeInfo.GetUnicodeCategory(c);
+            bool mark = cat is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark
+                || c is '\uFF9E' or '\uFF9F';          // half-width voicing marks turn into combining marks
+            if (!mark) { run = 0; continue; }
+            if (++run <= MaxMarks) continue;
+            (sb ??= new StringBuilder(s.Length + 16)).Append(s, copied, start - copied).Append('\u034F');
+            copied = start; run = 1;
+        }
+        return sb == null ? s : sb.Append(s, copied, s.Length - copied).ToString();
+    }
+
     private static string Normalize(string raw)
     {
+        raw = BreakMarkRuns(raw);
         try { return raw.Normalize(NormalizationForm.FormKC).ToLowerInvariant(); }
         catch (ArgumentException)
         {

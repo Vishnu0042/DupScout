@@ -77,6 +77,31 @@ public static class RefSearchRules
         return false;
     }
 
+    private static readonly HashSet<string> SafeToOpen = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".jpg", ".jpeg", ".jfif", ".png", ".gif", ".bmp", ".tif", ".tiff", ".ico", ".webp", ".heic", ".heif", ".avif", ".jxl", ".psd", ".jpe", ".dib", ".jxr", ".wdp",
+        ".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf", ".pef", ".srw",
+        ".mp4", ".m4v", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".mpg", ".mpeg", ".3gp", ".ts", ".m2ts", ".flv", ".mts", ".vob", ".ogv",
+        ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma", ".aiff", ".aif", ".mid", ".amr",
+        // documents: the old binary Office formats can hold macros, which Office itself keeps switched off; the macro-enabled formats are left out
+        ".pdf", ".docx", ".xlsx", ".pptx", ".doc", ".xls", ".ppt", ".odt", ".ods", ".odp", ".rtf", ".txt", ".csv", ".tsv", ".md", ".log", ".epub", ".json", ".srt", ".vsdx", ".msg", ".pps",
+        ".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz",
+    };
+
+    /// <summary>
+    /// False for a name without an extension, or with one holding a space or ending in a dot or space: asked to open such a file, the Windows shell first looks for a program of the
+    /// same name with .exe, .cmd and so on added, and runs that instead ("Invoice" starts "Invoice.cmd").
+    /// </summary>
+    public static bool HasCompleteExtension(string path)
+    {
+        var name = path[(path.LastIndexOfAny(new[] { '\\', '/' }) + 1)..];
+        int dot = name.LastIndexOf('.');
+        return dot >= 0 && dot < name.Length - 1 && !name.AsSpan(dot).Contains(' ') && !name.Contains(':');
+    }
+
+    /// <summary>May this file be handed to its default program without asking? An allow list: pictures, video, audio, documents without macros, archives.</summary>
+    public static bool IsSafeToOpen(string path) => HasCompleteExtension(path) && SafeToOpen.Contains(path[path.LastIndexOf('.')..]);
+
     /// <summary>Display category names used in the page.</summary>
     public static string CategoryLabel(FileCategory c) => c switch
     {

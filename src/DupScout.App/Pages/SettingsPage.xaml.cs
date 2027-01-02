@@ -104,14 +104,15 @@ public partial class SettingsPage : UserControl, IPageLifecycle
     {
         if (ScanRunner.Instance.IsRunning) { Dialogs.Info("A scan is running", "Stop the running scan before clearing the index."); return; }
         if (!Dialogs.Confirm("Clear the scan index and cache?",
-                "This forgets all scan results, history and cached fingerprints on this computer. The next scan will take longer because it starts from scratch.\n\n" +
-                "Your original files are not touched. Files you moved to the review folder stay there and can still be restored.\n\nClear it now?")) return;
+                "This forgets all scan results, history and cached fingerprints on this computer, and deletes the older copies of DupScout's database (made before updates, or set aside when it was found damaged), with anything only they hold. The next scan will take longer because it starts from scratch.\n\n" +
+                "Your original files are not touched. Files you moved to the review folder stay there and can still be restored. Albums, people names and your corrections are kept, including which photos they refer to.\n\nClear it now?")) return;
         try
         {
-            AppState.Services.Store.ClearIndex();
+            bool wiped = AppState.Services.Store.ClearIndex();
             AppState.CurrentScanId = 0;
             AppState.RaiseResultsChanged();
             _vm.Notice = "The index and cache were cleared.";
+            if (!wiped) Dialogs.Warn("The index was cleared, but not completely wiped", "Some of the cleared data may still be readable in files on disk. Close other DupScout windows and programs that use its data folder, make sure the disk is not full, and clear the index again.");
         }
         catch (Exception ex) { Dialogs.Warn("Could not clear the index", ex.Message); }
     }

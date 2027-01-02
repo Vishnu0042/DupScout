@@ -5,14 +5,21 @@ namespace DupScout.Core.Ai;
 /// <summary>Image -> model input tensors. Decoding is WIC (DCT-scaled for JPEG), so a 24 MP photo costs about as much as a 1 MP one.</summary>
 public static class Preprocess
 {
-    /// <summary>BGRA at a size where the shortest side is <paramref name="shortSide"/> (aspect kept, never upscaled beyond the source).</summary>
+    /// <summary>
+    /// BGRA at a size where the shortest side is <paramref name="shortSide"/> (aspect kept, never upscaled beyond the source), and at most 16 x shortSide x shortSide pixels (never over 40 megapixels):
+    /// a very thin or flat picture was otherwise decoded at its own size, gigabytes from a small file. A picture up to 16:1 whose reduced size is within 40 megapixels is decoded as before.
+    /// </summary>
     public static (byte[] Bgra, int W, int H)? LoadShortSide(string path, int shortSide)
     {
+        long budget = Math.Min(40_000_000L, 16L * shortSide * shortSide);
         var bmp = WicDecoder.Load(path, h =>
         {
-            double k = (double)shortSide / Math.Min(h.Width, h.Height);
+            double k = Math.Min((double)shortSide / Math.Min(h.Width, h.Height), Math.Sqrt((double)budget / ((double)h.Width * h.Height)));
             if (k >= 1) return (0, 0);
-            return (Math.Max(1, (int)Math.Round(h.Width * k)), Math.Max(1, (int)Math.Round(h.Height * k)));
+            int w = Math.Max(1, (int)Math.Round(h.Width * k)), t = Math.Max(1, (int)Math.Round(h.Height * k));
+            // a side cannot go below 1 pixel, so the other one is cut to the budget as well
+            if (w <= t) t = (int)Math.Min(t, budget / w); else w = (int)Math.Min(w, budget / t);
+            return (w, t);
         }, out _);
         if (bmp == null) return null;
         var px = WicDecoder.ToBgra(bmp, out int w, out int h2);
@@ -32,6 +39,7 @@ public static class Preprocess
     {
         var l = LoadShortSide(path, resize); if (l == null) return null;
         var (bgra, w, h) = l.Value;
+        (bgra, w, h) = LimitAspect(bgra, w, h);
         // area-resample the decoded image so its shortest side is exactly `resize` (decode may be larger or smaller than asked)
         double k = (double)resize / Math.Min(w, h);
         int rw = Math.Max(size, (int)Math.Round(w * k)), rh = Math.Max(size, (int)Math.Round(h * k));
@@ -53,6 +61,19 @@ public static class Preprocess
         return o;
     }
 
+
+    /// <summary>
+    /// Keeps the middle of a picture more than 16 times as long as it is wide. Such a picture is enlarged by its short side, so a 1 x 16000 file would ask for gigabytes;
+    /// only its middle is looked at afterwards anyway. Ordinary pictures and panoramas are returned as they are.
+    /// </summary>
+    public static (byte[] Bgra, int W, int H) LimitAspect(byte[] bgra, int w, int h)
+    {
+        int cw = (int)Math.Min(w, 16L * h), ch = (int)Math.Min(h, 16L * w);
+        if (cw == w && ch == h) return (bgra, w, h);
+        var cut = new byte[cw * ch * 4];
+        for (int y = 0; y < ch; y++) Buffer.BlockCopy(bgra, (((h - ch) / 2 + y) * w + (w - cw) / 2) * 4, cut, y * cw * 4, cw * 4);
+        return (cut, cw, ch);
+    }
 
     /// <summary>Whole picture squashed to size x size (no crop; the SigLIP recipe), RGB, (x/255 - mean)/std, CHW.</summary>
     public static float[]? SquashChw(string path, int size, float[] mean, float[] std)

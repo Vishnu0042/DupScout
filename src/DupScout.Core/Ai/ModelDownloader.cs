@@ -104,6 +104,9 @@ public sealed class ModelDownloader
                 throw new ModelDownloadException(DownloadFailure.Blocked, $"{f.Name}: the address is not an allowed download address, so nothing was downloaded.");
 
         var staging = _store.StagingOf(m.Id);
+        // the staging names are predictable: a link planted at one would make the download overwrite what it points to
+        if (new DirectoryInfo(staging).LinkTarget != null) _store.DeleteDir(staging);
+        foreach (var f in m.Files) { _store.UnlinkFile(Path.Combine(staging, f.Name)); _store.UnlinkFile(PartPath(staging, f)); }
         long total = m.TotalBytes;
         long have = 0;
         foreach (var f in m.Files) have += Math.Min(f.Bytes, SavedBytes(staging, f));

@@ -31,7 +31,7 @@ public sealed class AppServices : IDisposable
         Tools = new ToolLocator(Settings.ToolsDir);
         Engine = new ScanEngine(Store, Log, Tools);
         ReferenceSearch = new Search.ReferenceSearchService(Store, Log, Tools);
-        Quarantine = new QuarantineService(Store, Settings.EffectiveQuarantineRoot, Log);
+        Quarantine = new QuarantineService(Store, Settings.EffectiveQuarantineRoot, Log, Settings.FormerReviewFolders);
         Models = new Ai.ModelStore(AppPaths.ModelDir);
         Photos = new Ai.PhotoIntelligence(Store, Models, Log, Tools) { Device = DeviceFromSettings(Settings) };
         // 5.1: abandoned half-downloads do not live forever; results of a model that is no longer the installed one are dropped (never mixed); damaged-looking models are logged
@@ -51,7 +51,7 @@ public sealed class AppServices : IDisposable
     public void ApplySettings()
     {
         Tools.Configure(Settings.ToolsDir);
-        Quarantine = new QuarantineService(Store, Settings.EffectiveQuarantineRoot, Log);
+        Quarantine = new QuarantineService(Store, Settings.EffectiveQuarantineRoot, Log, Settings.FormerReviewFolders);
     }
 
     public static Ai.AiDevice DeviceFromSettings(AppSettings s) => s.AiDevice switch

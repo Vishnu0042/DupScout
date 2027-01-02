@@ -532,5 +532,5 @@ public sealed class PeopleService(Store store, ILog log)
     }
     public void Hide(long personId, bool hidden) { lock (_rebuild) { store.HidePerson(personId, hidden); Touch(); } }
     /// <summary>Deletes every group, assignment and decision, and the stored face templates (the photos are untouched). Waits for a grouping in progress.</summary>
-    public void EraseAll() { lock (_rebuild) { store.ClearPeopleData(); Invalidate(); } }
+    public bool EraseAll() { lock (_rebuild) { var wiped = store.ClearPeopleData(); Invalidate(); return wiped; } }
 }

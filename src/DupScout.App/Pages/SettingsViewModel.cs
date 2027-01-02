@@ -152,7 +152,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     public void SetReviewFolder(string? path)
     {
         var s = AppState.Services.Settings;
+        var before = s.EffectiveQuarantineRoot;
         s.QuarantineRoot = string.IsNullOrWhiteSpace(path) ? null : path;
+        if (!string.Equals(before, s.EffectiveQuarantineRoot, StringComparison.OrdinalIgnoreCase) && !s.FormerReviewFolders.Contains(before, StringComparer.OrdinalIgnoreCase))
+            s.FormerReviewFolders.Add(before);
         Save();
         AppState.Services.ApplySettings();
         ReviewFolder = s.EffectiveQuarantineRoot;

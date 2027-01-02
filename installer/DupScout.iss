@@ -54,8 +54,9 @@ Type: files; Name: "{app}\onnxruntime_profile_*.json"
 
 [UninstallRun]
 ; Remove the scheduled tasks the user created in Settings (they all live in the task folder \DupScout\ and would otherwise keep launching a program that is gone).
+; PSModulePath is reset first: after an all-users install this runs elevated, and module auto-loading also searches the user's own Documents folder, where anyone running as that user can put a module.
 ; schtasks.exe cannot do this: "/Delete /TN DupScout\*" does not accept wildcards and failed with exit code 1 (nothing was ever deleted). TaskPath is the exact folder, no wildcard.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ""Get-ScheduledTask -TaskPath '\DupScout\' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false"""; Flags: runhidden; RunOnceId: "DelTasks"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ""$env:PSModulePath = $PSHOME + '\Modules'; Get-ScheduledTask -TaskPath '\DupScout\' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false"""; Flags: runhidden; RunOnceId: "DelTasks"
 
 [Code]
 // The uninstaller (unlike Setup) does not close running programs: with DupScout open it deleted what it could, left every loaded DLL behind, removed its own

@@ -15,7 +15,7 @@ public sealed class DocumentAnalyzer : IContentAnalyzer
     public const double MinorThreshold = 0.90;
 
     public string Kind => "document";
-    public int Version => 1;
+    public int Version => 2;      // 2: cut shared strings are marked truncated; older cached results could claim "same text"
     public FileCategory Category => FileCategory.Document;
 
     private static readonly HashSet<string> Exts = new(StringComparer.OrdinalIgnoreCase)

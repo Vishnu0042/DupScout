@@ -178,8 +178,9 @@ public partial class RefSearchPage : UserControl, IPageLifecycle
     {
         if (RowOf(sender) is not { } r) return;
         if (!File.Exists(r.FullPath)) { _vm.ShowToast("That file is no longer at this location.", true); r.Exists = false; return; }
-        if (RefSearchRules.IsRiskyToOpen(r.FullPath) &&
-            !ConfirmDialog.Ask(this, "Open this program file?", $"\"{r.Name}\" is a program or script file. Opening it would RUN it on your computer.\n\nOnly continue if you trust it.",
+        if (!RefSearchRules.HasCompleteExtension(r.FullPath)) { _vm.ShowToast("DupScout does not open files without a proper extension: Windows could start another program in their place. Use Show in folder instead.", true); return; }
+        if (!RefSearchRules.IsSafeToOpen(r.FullPath) &&
+            !ConfirmDialog.Ask(this, "Open this file?", $"\"{r.Name}\" is not a picture, video, audio file, document or archive that DupScout knows. Opening it could RUN it on your computer.\n\nOnly continue if you trust it.",
                 "Open it anyway", footnote: "DupScout only found it because it matches your reference. It has not been checked for safety."))
             return;
         try { Process.Start(new ProcessStartInfo(r.FullPath) { UseShellExecute = true })?.Dispose(); }

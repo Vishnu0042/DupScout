@@ -118,6 +118,7 @@ public sealed class RemovalPlan
             foreach (var m in groupList[gi].Members.Where(x => x.Remove))
             {
                 string full;
+                if (ProtectedPaths.HasUnsafeName(m.Path)) { refused.Add(new(m.Path, RefusalKind.InvalidPath, ProtectedPaths.UnsafeNameReason)); continue; }
                 try { full = System.IO.Path.GetFullPath(m.Path); }
                 catch { refused.Add(new(m.Path, RefusalKind.InvalidPath, "The path is not valid.")); continue; }
                 if (!seen.Add(full)) continue;

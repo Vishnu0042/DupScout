@@ -529,9 +529,11 @@ public partial class CompareWindow : Window
         {
             var result = await Task.Run(() =>
             {
-                var ta = DocumentTextLoader.Load(pa); var tb = DocumentTextLoader.Load(pb);
+                var ta = DocumentTextLoader.Load(pa, out var cutA); var tb = DocumentTextLoader.Load(pb, out var cutB);
                 if (ta == null || tb == null) return (Missing: true, Diff: (TextDiffResult?)null);
-                return (Missing: false, Diff: TextCompare.Diff(ta, tb, 20000, 2500, ct));
+                var diff = TextCompare.Diff(ta, tb, 20000, 2500, ct);
+                diff.Partial = cutA || cutB;
+                return (Missing: false, Diff: diff);
             }, ct);
             if (gen != _gen) return;
             if (result.Missing)
@@ -543,7 +545,9 @@ public partial class CompareWindow : Window
             var d = result.Diff!;
             if (d.TooLarge) { DocSummary.Text = d.Reason ?? "Too large to diff."; DocMessage.Text = d.Reason + " Compare the details on the right."; DocMessage.Visibility = Visibility.Visible; return; }
             DocSummary.Text = d.Identical ? "The extracted text of both documents is identical (formatting or metadata may still differ)."
-                : $"{d.ChangedLines:N0} changed line{(d.ChangedLines == 1 ? "" : "s")}, {d.OnlyInA:N0} only in A, {d.OnlyInB:N0} only in B. About {TextCompare.SameLineFraction(d) * 100:0}% of the lines are the same.";
+                : d.Partial && d.ChangedLines + d.OnlyInA + d.OnlyInB == 0 ? "The first parts of both texts are the same. The rest was too long to compare, so the documents may still differ."
+                : (d.Partial ? "Only the first part of the text was compared. " : "") +
+                  $"{d.ChangedLines:N0} changed line{(d.ChangedLines == 1 ? "" : "s")}, {d.OnlyInA:N0} only in A, {d.OnlyInB:N0} only in B. About {TextCompare.SameLineFraction(d) * 100:0}% of the lines are the same.";
             DiffList.ItemsSource = d.Rows;
         }
         catch (OperationCanceledException) { }
@@ -564,8 +568,8 @@ public partial class CompareWindow : Window
         if ((sender as FrameworkElement)?.DataContext is CompareSide s) _vm.DecisionText = ShellActions.CopyText(s.FullPath) ? "Path copied to the clipboard." : "Could not access the clipboard.";
     }
 
-    private void OpenA_Click(object sender, RoutedEventArgs e) { if (!ResultsActions.OpenExternally(_vm.A.FullPath)) _vm.DecisionText = "Could not open file A (program and script files are never started from here)."; }
-    private void OpenB_Click(object sender, RoutedEventArgs e) { if (!ResultsActions.OpenExternally(_vm.B.FullPath)) _vm.DecisionText = "Could not open file B (program and script files are never started from here)."; }
+    private void OpenA_Click(object sender, RoutedEventArgs e) { if (!ResultsActions.OpenExternally(_vm.A.FullPath)) _vm.DecisionText = "File A was not opened: only pictures, video, audio, ordinary documents and archives are opened from here."; }
+    private void OpenB_Click(object sender, RoutedEventArgs e) { if (!ResultsActions.OpenExternally(_vm.B.FullPath)) _vm.DecisionText = "File B was not opened: only pictures, video, audio, ordinary documents and archives are opened from here."; }
 
     // decisions only mark the user's choice in the results
     private void KeepA_Click(object sender, RoutedEventArgs e) => Decide(_vm.A, _vm.B, $"You chose to keep A ({_vm.A.Name}). It is marked in the results; nothing was moved.");

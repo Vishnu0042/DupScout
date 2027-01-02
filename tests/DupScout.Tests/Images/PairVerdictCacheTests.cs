@@ -592,7 +592,9 @@ SELECT 'image', x.id, y.id, 5, x.size, x.mtime, x.quick, y.size, y.mtime, y.quic
     // WicDecoder.Load, GeometricVerifier.Signatures and .Extract; hard-disk friendly verification reads under the gate and decodes outside it); ImageReadOnceTests proves
     // the stored feature bytes and the 640-px ORB keypoints/descriptors are identical to the 5.1.3 read-from-file path for every format. Verification shares immutable feature
     // snapshots between threads (GeometricVerifier.Snap / FromSnapshot): Geometric_verdicts_from_shared_snapshots_equal_verdicts_from_fresh_features.
-    private const string PinnedVerifierSourceHash = "AE634655DAA6809A7FB84AB277055DFEDC0FE0FF77A802BA148FD1F6C67C33B3";
+    // Security fix F83: hash updated WITHOUT a bump. ImageAnalyzer.cs only limits how many neighbours each hash tier nominates per picture; no threshold, decode or decision
+    // of a nominated pair changed (the lower file id is still the query side). ServiceFindingsTests covers the limit.
+    private const string PinnedVerifierSourceHash = "213B5C2272D3C40E8091E5978AF9DF8B3475240F54BFA08CB7494D1C86FF23A5";
 
     [Fact]
     public void Verifier_source_and_verdict_version_move_together()

@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace DupScout.Core.Ai;
 
@@ -33,11 +35,39 @@ public sealed class ModelStore(string modelsDir)
     /// <summary>The only deletion in the AI code: a folder that lies inside the models folder (staging, an installed model). Anything else is refused.</summary>
     public void DeleteDir(string path)
     {
-        var root = Path.GetFullPath(modelsDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar; var full = Path.GetFullPath(path);
-        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || full.Length <= root.Length) throw new InvalidOperationException("Refusing to delete outside the models folder.");
+        var full = Inside(path);
         if (!Directory.Exists(full)) return;
         UnlinkInside(full);
         Directory.Delete(full, true);
+    }
+
+    private string Inside(string path)
+    {
+        var root = Path.GetFullPath(modelsDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar; var full = Path.GetFullPath(path);
+        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || full.Length <= root.Length) throw new InvalidOperationException("Refusing to delete outside the models folder.");
+        return full;
+    }
+
+    /// <summary>
+    /// Called before a file inside the models folder is written: removes a symbolic link, junction or hard link planted at that name, so the write cannot land on another file.
+    /// Only the name is removed, never what it points to; an ordinary file stays (an interrupted download is resumed as before).
+    /// </summary>
+    internal void UnlinkFile(string path)
+    {
+        var full = Inside(path);
+        if (new FileInfo(full).LinkTarget == null && !HasOtherNames(full)) return;
+        if (Directory.Exists(full)) Directory.Delete(full, false); else File.Delete(full);
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, [Out] uint[] information);
+
+    private static bool HasOtherNames(string path)
+    {
+        if (!File.Exists(path)) return false;
+        using var h = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var info = new uint[13];                                  // BY_HANDLE_FILE_INFORMATION is 13 DWORDs; the 11th is the number of hard links
+        return GetFileInformationByHandle(h, info) && info[10] > 1;
     }
 
     /// <summary>
@@ -90,6 +120,7 @@ public sealed class ModelStore(string modelsDir)
     {
         var files = new List<ReceiptFile>();
         foreach (var f in m.Files) files.Add(new ReceiptFile(f.Name, f.Bytes, f.Sha256.ToLowerInvariant(), File.GetLastWriteTimeUtc(Path.Combine(dir, f.Name)).Ticks));
+        UnlinkFile(Path.Combine(dir, ReceiptName));
         File.WriteAllText(Path.Combine(dir, ReceiptName), JsonSerializer.Serialize(new Receipt(m.Id, m.Fingerprint, installedUtc, DateTime.UtcNow, files), Json));
     }
 
@@ -203,6 +234,9 @@ public sealed class ModelStore(string modelsDir)
     {
         var id = m.Id;
         var staging = DirOf(id) + ".import";
+        // a link in the chosen folder can point at another computer (\\host\share): following it would go on the network, so nothing linked is read
+        if (new DirectoryInfo(Path.TrimEndingDirectorySeparator(folder)).LinkTarget != null)
+            throw new InvalidDataException("The chosen folder is a link to another place (a symbolic link or junction). Choose the real folder that holds the files.");
         DeleteDir(staging);
         Directory.CreateDirectory(staging);
         try
@@ -211,7 +245,10 @@ public sealed class ModelStore(string modelsDir)
             foreach (var f in m.Files)
             {
                 var src = Path.Combine(folder, f.Name);
-                if (!File.Exists(src)) throw new FileNotFoundException($"{f.Name} was not found in the chosen folder.");
+                var info = new FileInfo(src);
+                if (info.LinkTarget != null) throw new InvalidDataException($"{f.Name} is a link to another place, not the file itself. Copy the real file into the folder and import again.");
+                if (!info.Exists) throw new FileNotFoundException($"{f.Name} was not found in the chosen folder.");
+                if (info.Length != f.Bytes) throw new InvalidDataException($"{f.Name} is not the expected file (size or checksum differs).");      // before copying: a huge file must not fill the disk
                 var dst = Path.Combine(staging, f.Name);
                 File.Copy(src, dst, true);
                 if (new FileInfo(dst).Length != f.Bytes || !HashOk(dst, f.Sha256)) throw new InvalidDataException($"{f.Name} is not the expected file (size or checksum differs).");

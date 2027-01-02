@@ -31,7 +31,11 @@ public sealed record DeckData(double Width, double Height, IReadOnlyList<SlideDa
 public static class OfficePreview
 {
     private const long MaxPart = 16L << 20, MaxPictureBytes = 16L << 20, MaxPicturesTotal = 64L << 20;
-    private const int MaxBlocks = 1500, MaxRows = 1000, MaxColumns = 100, MaxSheets = 30, MaxSlides = 200;
+    private const int MaxSlideRuns = 2000;
+    private const long MaxCellChars = 8_000_000;
+    private const int MaxPartName = 1024, MaxRelations = 20_000;     // characters of one part name / internal relationships of one part
+    private const int MaxItemNodes = 500_000;                        // XML nodes of one spreadsheet row or shared string (a full 16,384-cell row has ~100,000)
+    private const int MaxPictures = 200, MaxBlocks = 1500, MaxRows = 1000, MaxColumns = 100, MaxSheets = 30, MaxSlides = 200;
     // what is handed to the UI is laid out on the UI thread, so it is capped in every dimension, not just in paragraphs
     private const int MaxRuns = 6000, MaxChars = 300_000, MaxCells = 2000, MaxDepth = 100;
 
@@ -54,66 +58,33 @@ public static class OfficePreview
         catch (Exception e) when (e is InvalidDataException or XmlException or IOException or ArgumentException or FormatException or OverflowException or InvalidOperationException or NotSupportedException or UnauthorizedAccessException) { return null; }
     }
 
-    private static XElement? Part(SafeZip z, string name)
+    private static XElement? Part(SafeZip z, string name, CancellationToken ct)
     {
         using var s = z.Open(name);
         if (s == null) return null;
         using var limited = new LimitedStream(s, MaxPart);
-        using var r = Reader(limited);
+        using var r = Reader(limited, ct);
         return XDocument.Load(r, LoadOptions.PreserveWhitespace).Root;
     }
 
-    private static XmlReader Reader(Stream s) => new Shallow(Xml.Create(s));
-
-    /// <summary>
-    /// Refuses deeply nested XML while it is being read. Building the tree of such a part takes quadratic time (a few kilobytes: minutes, with no way to
-    /// cancel) and walking it recursively can overflow the stack. Real Office files stay far below the limit.
-    /// </summary>
-    private sealed class Shallow(XmlReader inner) : XmlReader
-    {
-        public override bool Read()
-        {
-            var more = inner.Read();
-            if (more && inner.Depth > MaxDepth) throw new InvalidDataException("XML nested too deeply");
-            return more;
-        }
-        public override int AttributeCount => inner.AttributeCount;
-        public override string BaseURI => inner.BaseURI;
-        public override int Depth => inner.Depth;
-        public override bool EOF => inner.EOF;
-        public override bool IsEmptyElement => inner.IsEmptyElement;
-        public override string LocalName => inner.LocalName;
-        public override string NamespaceURI => inner.NamespaceURI;
-        public override XmlNameTable NameTable => inner.NameTable;
-        public override XmlNodeType NodeType => inner.NodeType;
-        public override string Prefix => inner.Prefix;
-        public override ReadState ReadState => inner.ReadState;
-        public override string Value => inner.Value;
-        public override string GetAttribute(int i) => inner.GetAttribute(i);
-        public override string? GetAttribute(string name) => inner.GetAttribute(name);
-        public override string? GetAttribute(string name, string? ns) => inner.GetAttribute(name, ns);
-        public override string? LookupNamespace(string prefix) => inner.LookupNamespace(prefix);
-        public override bool MoveToAttribute(string name) => inner.MoveToAttribute(name);
-        public override bool MoveToAttribute(string name, string? ns) => inner.MoveToAttribute(name, ns);
-        public override bool MoveToElement() => inner.MoveToElement();
-        public override bool MoveToFirstAttribute() => inner.MoveToFirstAttribute();
-        public override bool MoveToNextAttribute() => inner.MoveToNextAttribute();
-        public override bool ReadAttributeValue() => inner.ReadAttributeValue();
-        public override void ResolveEntity() => inner.ResolveEntity();
-        protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); }
-    }
+    // a lower depth than for text extraction: the tree built here is also walked recursively
+    private static GuardedXmlReader Reader(Stream s, CancellationToken ct) { var r = Xml.Create(s, MaxDepth); r.Cancel = ct; return r; }
 
     /// <summary>Relationship id -> part name, for the part <paramref name="of"/>.</summary>
-    private static Dictionary<string, string> Relations(SafeZip z, string of, out Dictionary<string, string> byType)
+    private static Dictionary<string, string> Relations(SafeZip z, string of, out Dictionary<string, string> byType, CancellationToken ct)
     {
+        // the folder is joined onto every target, so a long one repeated over many relationships would take gigabytes
+        if (of.Length > MaxPartName) throw new InvalidDataException("part name too long");
         var slash = of.LastIndexOf('/');
         var folder = of[..(slash + 1)];
-        var map = new Dictionary<string, string>(); byType = new();
-        foreach (var e in Part(z, folder + "_rels/" + of[(slash + 1)..] + ".rels")?.Elements(Rels + "Relationship") ?? Enumerable.Empty<XElement>())
+        var home = folder.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var map = new Dictionary<string, string>(); byType = new(); int count = 0;
+        foreach (var e in Part(z, folder + "_rels/" + of[(slash + 1)..] + ".rels", ct)?.Elements(Rels + "Relationship") ?? Enumerable.Empty<XElement>())
         {
             if ((string?)e.Attribute("TargetMode") == "External") continue;           // never followed
             var target = (string?)e.Attribute("Target") ?? "";
-            var parts = new List<string>(target.StartsWith('/') ? Array.Empty<string>() : folder.Split('/', StringSplitOptions.RemoveEmptyEntries));
+            if (++count > MaxRelations || target.Length > MaxPartName) throw new InvalidDataException("too many or too long relationships");
+            var parts = new List<string>(target.StartsWith('/') ? Array.Empty<string>() : home);
             foreach (var segment in target.Split('/', StringSplitOptions.RemoveEmptyEntries))
                 if (segment == "..") { if (parts.Count > 0) parts.RemoveAt(parts.Count - 1); } else if (segment != ".") parts.Add(segment);
             var full = string.Join('/', parts);
@@ -127,16 +98,19 @@ public static class OfficePreview
     private sealed class Pictures(SafeZip zip)
     {
         private long _total;
+        private readonly Dictionary<string, byte[]?> _loaded = new();     // a picture used again is the same array, so it is also decoded once
         public byte[]? Load(string? part)
         {
-            if (part == null || _total >= MaxPicturesTotal) return null;
+            if (part == null) return null;
+            if (_loaded.TryGetValue(part, out var known)) return known;
+            if (_total >= MaxPicturesTotal) return null;
             using var s = zip.Open(part);
             if (s == null) return null;
             var ms = new MemoryStream();
             var buffer = new byte[81920]; int n;
-            while ((n = s.Read(buffer)) > 0) { ms.Write(buffer, 0, n); if (ms.Length > MaxPictureBytes) return null; }
+            while ((n = s.Read(buffer)) > 0) { ms.Write(buffer, 0, n); if (ms.Length > MaxPictureBytes) return _loaded[part] = null; }
             _total += ms.Length;
-            return ms.ToArray();
+            return _loaded[part] = ms.ToArray();
         }
     }
 
@@ -146,13 +120,13 @@ public static class OfficePreview
     private static bool On(XElement? e) => e != null && (string?)e.Attribute(W + "val") is not ("0" or "false" or "none");
 
     // ================= DOCX =================
-    public static DocData? Docx(string path) => Read(path, z =>
+    public static DocData? Docx(string path, CancellationToken ct = default) => Read(path, z =>
     {
-        var body = Part(z, "word/document.xml")?.Element(W + "body");
+        var body = Part(z, "word/document.xml", ct)?.Element(W + "body");
         if (body == null) return null;
-        var rels = Relations(z, "word/document.xml", out _);
+        var rels = Relations(z, "word/document.xml", out _, ct);
         var headings = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (var style in Part(z, "word/styles.xml")?.Elements(W + "style") ?? Enumerable.Empty<XElement>())
+        foreach (var style in Part(z, "word/styles.xml", ct)?.Elements(W + "style") ?? Enumerable.Empty<XElement>())
         {
             var id = (string?)style.Attribute(W + "styleId") ?? "";
             var name = (string?)style.Element(W + "name")?.Attribute(W + "val") ?? id;
@@ -162,7 +136,7 @@ public static class OfficePreview
             else if (outline != null) headings[id] = Int(outline.Attribute(W + "val")) + 1;
         }
         // which lists are numbered (the rest are bullets)
-        var numbering = Part(z, "word/numbering.xml");
+        var numbering = Part(z, "word/numbering.xml", ct);
         var abstracts = numbering?.Elements(W + "abstractNum").ToDictionary(e => (string?)e.Attribute(W + "abstractNumId") ?? "",
             e => (string?)e.Elements(W + "lvl").FirstOrDefault()?.Element(W + "numFmt")?.Attribute(W + "val") ?? "bullet") ?? new();
         var numbered = numbering?.Elements(W + "num").Where(n => abstracts.GetValueOrDefault((string?)n.Element(W + "abstractNumId")?.Attribute(W + "val") ?? "", "bullet") != "bullet")
@@ -170,13 +144,14 @@ public static class OfficePreview
 
         var pictures = new Pictures(z);
         var counters = new Dictionary<string, int>();
-        int count = 0, runCount = 0, cells = 0; long chars = 0; bool truncated = false;
+        int count = 0, runCount = 0, cells = 0, shown = 0; long chars = 0; bool truncated = false;
 
         List<DocBlock> Blocks(XElement container, int depth)
         {
             var list = new List<DocBlock>();
             foreach (var e in container.Elements())
             {
+                ct.ThrowIfCancellationRequested();
                 if (count >= MaxBlocks) { truncated = true; break; }
                 if (e.Name == W + "p") Paragraph(e, list);
                 else if (e.Name == W + "tbl" && depth < 3)
@@ -187,6 +162,7 @@ public static class OfficePreview
                     {
                         if (rows.Count >= 300 || cells >= MaxCells) { truncated = true; break; }
                         var row = tr.Elements(W + "tc").Take(30).Select(tc => { cells++; return (IReadOnlyList<DocBlock>)Blocks(tc, depth + 1); }).ToList();
+                        if (row.Count == 0) cells++;              // an empty row is still a row the window has to draw
                         rows.Add(row);
                     }
                     list.Add(new DocTable(rows));
@@ -230,7 +206,10 @@ public static class OfficePreview
             foreach (var d in drawings)
             {
                 var id = (string?)d.Descendants(A + "blip").FirstOrDefault()?.Attribute(R + "embed");
-                if (id == null || pictures.Load(rels.GetValueOrDefault(id)) is not { } data) continue;
+                if (id == null) continue;
+                if (shown >= MaxPictures) { truncated = true; break; }
+                if (pictures.Load(rels.GetValueOrDefault(id)) is not { } data) continue;
+                shown++;
                 var extent = d.Descendants(Wp + "extent").FirstOrDefault();
                 into.Add(new DocImage(data, Num(extent?.Attribute("cx")) / 9525, Num(extent?.Attribute("cy")) / 9525));
             }
@@ -243,40 +222,54 @@ public static class OfficePreview
     // ================= XLSX =================
     public static IReadOnlyList<SheetData>? Xlsx(string path, CancellationToken ct = default) => Read<IReadOnlyList<SheetData>>(path, z =>
     {
-        var workbook = Part(z, "xl/workbook.xml");
+        var workbook = Part(z, "xl/workbook.xml", ct);
         if (workbook == null) return null;
-        var rels = Relations(z, "xl/workbook.xml", out var byType);
+        var rels = Relations(z, "xl/workbook.xml", out var byType, ct);
         bool date1904 = (string?)workbook.Element(S + "workbookPr")?.Attribute("date1904") is "1" or "true";
-        var shared = SharedStrings(z, byType.GetValueOrDefault("sharedStrings") ?? "xl/sharedStrings.xml", ct);
-        var styles = NumberStylesOf(Part(z, byType.GetValueOrDefault("styles") ?? "xl/styles.xml"));
+        var shared = SharedStrings(z, byType.GetValueOrDefault("sharedStrings") ?? "xl/sharedStrings.xml", ct, out var sharedCut);
+        var styles = NumberStylesOf(Part(z, byType.GetValueOrDefault("styles") ?? "xl/styles.xml", ct));
         var sheets = new List<SheetData>();
+        long room = MaxCellChars;
+        var read = new Dictionary<string, SheetData>();          // many sheet entries may name the same part: it is read once
         foreach (var sheet in workbook.Element(S + "sheets")?.Elements(S + "sheet").Take(MaxSheets) ?? Enumerable.Empty<XElement>())
         {
             ct.ThrowIfCancellationRequested();
             if (rels.GetValueOrDefault((string?)sheet.Attribute(R + "id") ?? "") is not { } part) continue;
-            sheets.Add(Sheet(z, part, (string?)sheet.Attribute("name") ?? "Sheet", shared, styles, date1904, ct));
+            if (!read.TryGetValue(part, out var data)) read[part] = data = Sheet(z, part, "", shared, sharedCut, styles, date1904, ref room, ct);
+            sheets.Add(data with { Name = (string?)sheet.Attribute("name") ?? "Sheet" });
         }
         return sheets.Count == 0 ? null : sheets;
     });
 
-    private static List<string> SharedStrings(SafeZip z, string part, CancellationToken ct)
+    private static List<string> SharedStrings(SafeZip z, string part, CancellationToken ct, out bool cut)
     {
-        var list = new List<string>();
+        var list = new List<string>(); cut = false;
         using var s = z.Open(part);
         if (s == null) return list;
-        using var r = Reader(s);
+        using var r = Reader(s, ct);
         long chars = 0;
-        while (chars < 4_000_000 && r.ReadToFollowing("si", S.NamespaceName))
+        while (r.ReadToFollowing("si", S.NamespaceName))
         {
             ct.ThrowIfCancellationRequested();
-            using var sub = r.ReadSubtree();
-            var si = XElement.Load(sub);
-            var text = string.Concat(si.Descendants(S + "t").Where(t => t.Parent?.Name != S + "rPh").Select(t => t.Value));
+            if (chars >= 4_000_000) { cut = true; break; }     // cells that point further on are shown empty, and the sheet as cut
+            r.AllowNodes(MaxItemNodes);
+            XElement si;
+            using (var sub = r.ReadSubtree()) si = XElement.Load(sub);
+            r.AllowNodes(int.MaxValue);
+            var text = RichText(si);
             chars += text.Length;
-            list.Add(text);
+            list.Add(Shorten(text));          // cut here, once: every cell that uses it then shares one copy
         }
         return list;
     }
+
+    /// <summary>
+    /// The text of a shared or inline string: its own &lt;t&gt; and those of its runs. Others are not searched for, because every level of nested
+    /// &lt;t&gt; would repeat all the text below it. Phonetic hints are left out.
+    /// </summary>
+    private static string RichText(XElement item) => string.Concat(item.Elements(S + "t").Concat(item.Elements(S + "r").Elements(S + "t")).Select(t => t.Value));
+
+    private static string Shorten(string text) => text.Length > 501 ? text[..500] + "…" : text;
 
     private enum NumberKind { General, Date, Time, DateTime, Percent, Fixed2 }
 
@@ -298,19 +291,22 @@ public static class OfficePreview
         }).ToList() ?? new();
     }
 
-    private static SheetData Sheet(SafeZip z, string part, string name, List<string> shared, List<NumberKind> styles, bool date1904, CancellationToken ct)
+    private static SheetData Sheet(SafeZip z, string part, string name, List<string> shared, bool sharedCut, List<NumberKind> styles, bool date1904, ref long room, CancellationToken ct)
     {
         var rows = new List<string[]>(); int width = 0; bool truncated = false;
         using var s = z.Open(part);
         if (s == null) return new SheetData(name, rows, 0, false);
-        using var r = Reader(s);
+        using var r = Reader(s, ct);
         while (r.ReadToFollowing("row", S.NamespaceName))
         {
             ct.ThrowIfCancellationRequested();
-            int number = int.TryParse(r.GetAttribute("r"), out var n) ? n : rows.Count + 1;
+            // row numbers start at 1; int.MinValue would otherwise wrap in "number - 1" below and pad the list without end
+            int number = int.TryParse(r.GetAttribute("r"), out var n) && n > 0 ? n : rows.Count + 1;
             if (number > MaxRows || rows.Count >= MaxRows) { truncated = true; break; }
-            using var sub = r.ReadSubtree();
-            var row = XElement.Load(sub);
+            r.AllowNodes(MaxItemNodes);
+            XElement row;
+            using (var sub = r.ReadSubtree()) row = XElement.Load(sub);
+            r.AllowNodes(int.MaxValue);
             var cells = new SortedDictionary<int, string>(); int next = 0;
             foreach (var c in row.Elements(S + "c"))
             {
@@ -318,7 +314,13 @@ public static class OfficePreview
                 next = column + 1;
                 if (column >= MaxColumns) { truncated = true; continue; }
                 var text = CellText(c, shared, styles, date1904);
-                if (text.Length > 0) cells[column] = text.Length > 500 ? text[..500] + "…" : text;
+                if (text.Length == 0 && sharedCut && (string?)c.Attribute("t") == "s") truncated = true;
+                if (text.Length == 0) continue;
+                text = Shorten(text);
+                // numbers are short and shared strings are one copy however often used; only text a cell holds itself counts
+                var kind = (string?)c.Attribute("t");
+                if (kind != "s" && (kind is "inlineStr" or "str" or "e" or "d" || text.Length > 40) && (room -= text.Length) < 0) { truncated = true; break; }   // shared strings are one copy however often used
+                cells[column] = text;
             }
             while (rows.Count < number - 1) rows.Add(Array.Empty<string>());
             var line = new string[cells.Count == 0 ? 0 : cells.Keys.Max() + 1];
@@ -341,7 +343,7 @@ public static class OfficePreview
     private static string CellText(XElement c, List<string> shared, List<NumberKind> styles, bool date1904)
     {
         var type = (string?)c.Attribute("t");
-        if (type == "inlineStr") return string.Concat(c.Descendants(S + "t").Select(t => t.Value));
+        if (type == "inlineStr") return c.Element(S + "is") is { } inline ? RichText(inline) : "";
         var v = c.Element(S + "v")?.Value;
         if (v == null) return "";
         if (type == "s") return int.TryParse(v, out var i) && i >= 0 && i < shared.Count ? shared[i] : "";
@@ -366,40 +368,57 @@ public static class OfficePreview
     // ================= PPTX =================
     private const double EmuPerPoint = 12700;
 
+    // What a slide needs from its layout and master. Only this is kept: whole trees for many layouts held gigabytes, and searching them again
+    // for every shape took minutes.
+    private sealed record Placeholder(string? Index, string Type, XElement? Transform);
+    private sealed record Inheritance(string? Background, string? Master, IReadOnlyList<Placeholder> Placeholders);
+
+    private static string? Token(XAttribute? a) => a?.Value is { Length: <= 32 } v ? v : null;
+
+    private static XElement? SmallCopy(XElement? transform)
+    {
+        if (transform == null) return null;
+        XElement Copy(string name, params string[] attributes) => new(A + name,
+            attributes.Select(x => Token(transform.Element(A + name)?.Attribute(x)) is { } v ? new XAttribute(x, v) : null));
+        return new XElement(A + "xfrm", Copy("off", "x", "y"), Copy("ext", "cx", "cy"));
+    }
+
+    private static XElement? PlaceholderOf(XElement shape) => shape.Elements().Elements(P + "nvPr").Elements(P + "ph").FirstOrDefault();
+
     public static DeckData? Pptx(string path, CancellationToken ct = default) => Read(path, z =>
     {
-        var presentation = Part(z, "ppt/presentation.xml");
+        var presentation = Part(z, "ppt/presentation.xml", ct);
         if (presentation == null) return null;
-        var rels = Relations(z, "ppt/presentation.xml", out _);
+        var rels = Relations(z, "ppt/presentation.xml", out _, ct);
         var size = presentation.Element(P + "sldSz");
         double width = Num(size?.Attribute("cx"), 9144000) / EmuPerPoint, height = Num(size?.Attribute("cy"), 6858000) / EmuPerPoint;
         var ids = presentation.Element(P + "sldIdLst")?.Elements(P + "sldId").Select(e => (string?)e.Attribute(R + "id") ?? "").ToList() ?? new();
         var pictures = new Pictures(z);
-        var parents = new Dictionary<string, (XElement? Root, Dictionary<string, string> ByType)>();
-        (XElement? Root, Dictionary<string, string> ByType) Parent(string part)
+        var parents = new Dictionary<string, Inheritance>();
+        Inheritance Parent(string part)
         {
-            if (!parents.TryGetValue(part, out var found)) { Relations(z, part, out var byType); parents[part] = found = (Part(z, part), byType); }
-            return found;
+            if (parents.TryGetValue(part, out var found)) return found;
+            Relations(z, part, out var byType, ct);
+            var root = Part(z, part, ct);
+            var placeholders = (root?.Descendants(P + "sp") ?? Enumerable.Empty<XElement>()).Select(s => (Shape: s, Ph: PlaceholderOf(s))).Where(x => x.Ph != null).Take(100)
+                .Select(x => new Placeholder(Token(x.Ph!.Attribute("idx")), Token(x.Ph!.Attribute("type")) ?? "body", SmallCopy(x.Shape.Element(P + "spPr")?.Element(A + "xfrm")))).ToList();
+            return parents[part] = new Inheritance(Background(root), byType.GetValueOrDefault("slideMaster"), placeholders);
         }
-        // a layout's placeholders are looked up for every shape on every slide: listed once
-        var placeholders = new Dictionary<XElement, List<XElement>>();
-        List<XElement> Placeholders(XElement? root)
-        {
-            if (root == null) return new();
-            if (!placeholders.TryGetValue(root, out var found)) placeholders[root] = found = root.Descendants(P + "sp").Where(s => s.Descendants(P + "ph").Any()).Take(100).ToList();
-            return found;
-        }
+        static string? Background(XElement? root) => SolidColor(root?.Element(P + "cSld")?.Element(P + "bg")?.Element(P + "bgPr"));
         long chars = 0;
         var slides = new List<SlideData>();
+        var done = new Dictionary<string, SlideData>();           // one slide part listed many times is read once
         foreach (var id in ids.Take(MaxSlides))
         {
             ct.ThrowIfCancellationRequested();
-            if (rels.GetValueOrDefault(id) is not { } part || Part(z, part) is not { } slide) continue;
-            var slideRels = Relations(z, part, out var byType);
-            var layout = byType.TryGetValue("slideLayout", out var l) ? Parent(l) : default;
-            var master = layout.ByType != null && layout.ByType.TryGetValue("slideMaster", out var m) ? Parent(m).Root : null;
-            var background = new[] { slide, layout.Root, master }.Select(x => SolidColor(x?.Element(P + "cSld")?.Element(P + "bg")?.Element(P + "bgPr"))).FirstOrDefault(c => c != null) ?? "#FFFFFF";
-            var shapes = new List<SlideShape>(); int visited = 0;
+            if (rels.GetValueOrDefault(id) is not { } part) continue;
+            if (done.TryGetValue(part, out var again)) { slides.Add(again); continue; }
+            if (Part(z, part, ct) is not { } slide) continue;
+            var slideRels = Relations(z, part, out var byType, ct);
+            var layout = byType.TryGetValue("slideLayout", out var l) ? Parent(l) : null;
+            var master = layout?.Master is { } m ? Parent(m) : null;
+            var background = Background(slide) ?? layout?.Background ?? master?.Background ?? "#FFFFFF";
+            var shapes = new List<SlideShape>(); int visited = 0, slideRuns = 0; bool full = false;
             var tree = slide.Element(P + "cSld")?.Element(P + "spTree");
             if (tree != null) Walk(tree, 0, 0, 1, 1, 0);
 
@@ -407,6 +426,7 @@ public static class OfficePreview
             {
                 foreach (var e in container.Elements())
                 {
+                    ct.ThrowIfCancellationRequested();
                     if (shapes.Count >= 100 || ++visited > 500) return;
                     if (e.Name == P + "grpSp" && depth < 4)
                     {
@@ -418,10 +438,10 @@ public static class OfficePreview
                         continue;
                     }
                     if (e.Name != P + "sp" && e.Name != P + "pic" && e.Name != P + "graphicFrame") continue;
-                    var ph = e.Descendants(P + "ph").FirstOrDefault();
+                    var ph = PlaceholderOf(e);
                     var phType = (string?)ph?.Attribute("type") ?? (ph != null ? "body" : null);
                     var xfrm = e.Element(P + "spPr")?.Element(A + "xfrm") ?? e.Element(P + "xfrm")
-                        ?? (ph == null ? null : Inherited(Placeholders(layout.Root), ph) ?? Inherited(Placeholders(master), ph));
+                        ?? (ph == null ? null : Inherited(layout, ph) ?? Inherited(master, ph));
                     double X = dx + sx * Num(xfrm?.Element(A + "off")?.Attribute("x")), Y = dy + sy * Num(xfrm?.Element(A + "off")?.Attribute("y"));
                     double Cx = sx * Num(xfrm?.Element(A + "ext")?.Attribute("cx")), Cy = sy * Num(xfrm?.Element(A + "ext")?.Attribute("cy"));
                     bool title = phType is "title" or "ctrTitle";
@@ -429,14 +449,15 @@ public static class OfficePreview
                     byte[]? picture = e.Name == P + "pic" && e.Descendants(A + "blip").FirstOrDefault()?.Attribute(R + "embed") is { } embed ? pictures.Load(slideRels.GetValueOrDefault(embed.Value)) : null;
                     double defaultSize = title ? 36 : phType is "body" or "obj" ? 24 : 18;
                     var text = new List<SlideParagraph>();
-                    foreach (var p in e.Descendants(A + "p").Take(200))
+                    foreach (var p in e.Descendants(A + "p").Take(full ? 0 : 200))
                     {
                         var runs = new List<DocRun>();
                         foreach (var r in p.Elements())
                         {
+                            if (r.Name != A + "r" && r.Name != A + "fld" && r.Name != A + "br") continue;
+                            if (runs.Count >= 100 || chars >= MaxChars || slideRuns >= MaxSlideRuns) { runs.Add(new DocRun("…", Points: defaultSize)); full = slideRuns >= MaxSlideRuns || chars >= MaxChars; break; }
+                            slideRuns++;                               // breaks and empty runs cost a WPF element too
                             if (r.Name == A + "br") { runs.Add(new DocRun("\n", Points: defaultSize)); continue; }
-                            if (r.Name != A + "r" && r.Name != A + "fld") continue;
-                            if (runs.Count >= 100 || chars >= MaxChars) break;
                             var rp = r.Element(A + "rPr");
                             var sz = Num(rp?.Attribute("sz")) / 100;
                             var words = r.Element(A + "t")?.Value ?? "";
@@ -448,13 +469,14 @@ public static class OfficePreview
                         var pPr = p.Element(A + "pPr");
                         bool bullet = phType == "body" && pPr?.Element(A + "buNone") == null || pPr?.Element(A + "buChar") != null;
                         if (runs.Count > 0) text.Add(new SlideParagraph(runs, bullet, (string?)pPr?.Attribute("algn") ?? (phType == "ctrTitle" || phType == "subTitle" ? "ctr" : "")));
+                        if (full) break;         // the slide is full: one mark, not one per remaining paragraph
                     }
                     var fill = e.Name == P + "sp" ? SolidColor(e.Element(P + "spPr")) : null;
                     if (picture != null || text.Count > 0 || fill != null || e.Name == P + "pic")
                         shapes.Add(new SlideShape(X / EmuPerPoint, Y / EmuPerPoint, Cx / EmuPerPoint, Cy / EmuPerPoint, text, picture, fill, title));
                 }
             }
-            slides.Add(new SlideData(shapes, background));
+            slides.Add(done[part] = new SlideData(shapes, background));
         }
         return slides.Count == 0 && ids.Count > 0 ? null : new DeckData(width, height, slides, ids.Count > MaxSlides);
     });
@@ -462,11 +484,12 @@ public static class OfficePreview
     private static string? SolidColor(XElement? properties) =>
         (string?)properties?.Element(A + "solidFill")?.Element(A + "srgbClr")?.Attribute("val") is { Length: 6 } v ? "#" + v : null;
 
-    private static XElement? Inherited(List<XElement> shapes, XElement ph)
+    private static XElement? Inherited(Inheritance? from, XElement ph)
     {
+        if (from == null) return null;
         var index = (string?)ph.Attribute("idx"); var type = (string?)ph.Attribute("type") ?? "body";
-        var match = shapes.FirstOrDefault(s => index != null && (string?)s.Descendants(P + "ph").First().Attribute("idx") == index)
-            ?? shapes.FirstOrDefault(s => ((string?)s.Descendants(P + "ph").First().Attribute("type") ?? "body") == (type == "ctrTitle" ? "title" : type == "subTitle" ? "body" : type));
-        return match?.Element(P + "spPr")?.Element(A + "xfrm");
+        var match = from.Placeholders.FirstOrDefault(s => index != null && s.Index == index)
+            ?? from.Placeholders.FirstOrDefault(s => s.Type == (type == "ctrTitle" ? "title" : type == "subTitle" ? "body" : type));
+        return match?.Transform;
     }
 }

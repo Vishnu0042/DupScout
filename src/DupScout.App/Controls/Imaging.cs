@@ -16,10 +16,29 @@ public static class ImageLoader
     public static BitmapSource Decode(string path, int decodePixelWidth)
     {
         using var fs = OpenShared(path);
+        int tallLimit = 0;
+        if (decodePixelWidth > 0)
+        {
+            // setting only the width enlarges a thin, tall picture without limit (1 x 16000 at 240 wide is 240 x 3,840,000): such a picture is sized by its height
+            var header = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None).Frames[0];
+            double w = header.PixelWidth, h = header.PixelHeight, outHeight = h * decodePixelWidth / w;
+            // however small the output is, the codec may have to hold the whole source: refused above 500 megapixels, the limit the review preview already has
+            if (w * h > 500_000_000) throw new NotSupportedException("This picture is too large to display.");
+            // enlarging a thin picture: 4 times as tall as the asked width is enough. Only when enlarging, so a long screenshot that is being reduced keeps that width
+            if (decodePixelWidth > w && h > 4 * w) tallLimit = (int)Math.Min(h, decodePixelWidth * 4.0);
+            // and however it is reduced, what is kept stays bounded (a 1101 x 400000 picture reduced to 1100 wide is still 1.7 GB)
+            else
+            {
+                double budget = Math.Clamp(16.0 * decodePixelWidth * decodePixelWidth, 16e6, 70e6);
+                if (decodePixelWidth * outHeight > budget) tallLimit = Math.Max(1, (int)Math.Sqrt(budget * h / w));
+            }
+            fs.Position = 0;
+        }
         var bi = new BitmapImage();
         bi.BeginInit();
         bi.CacheOption = BitmapCacheOption.OnLoad;
-        if (decodePixelWidth > 0) bi.DecodePixelWidth = decodePixelWidth;
+        if (tallLimit > 0) bi.DecodePixelHeight = tallLimit;
+        else if (decodePixelWidth > 0) bi.DecodePixelWidth = decodePixelWidth;
         bi.StreamSource = fs;
         bi.EndInit();
         bi.Freeze();
@@ -123,7 +142,7 @@ public static class FfmpegFrames
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true
         };
         foreach (var a in new[] { "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", seconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
-                     "-i", path, "-frames:v", "1", "-vf", $"scale={width}:-2", "-f", "image2pipe", "-vcodec", "png", "pipe:1" })
+                     "-i", path, "-frames:v", "1", "-vf", $"scale=w={width}:h={width * 4}:force_original_aspect_ratio=decrease", "-f", "image2pipe", "-vcodec", "png", "pipe:1" })
             psi.ArgumentList.Add(a);
 
         using var p = Process.Start(psi);

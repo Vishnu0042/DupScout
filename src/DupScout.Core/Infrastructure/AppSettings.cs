@@ -28,6 +28,7 @@ public sealed class AppSettings
     public int AiAdapterIndex { get; set; }                      // LEGACY (4.0.0): a DXGI ordinal. Ordinals change between launches on hybrid-graphics laptops, so it is no longer used; kept so old files still load.
     public bool PeopleFeaturesEnabled { get; set; }              // face boxes and person labels exist only after the user turns this on
     public List<string> PhotoFolders { get; set; } = new();      // folders last indexed for Photo Intelligence
+    public List<string> FormerReviewFolders { get; set; } = new(); // review folders chosen before: files held there can still be put back
 
     public string EffectiveQuarantineRoot => string.IsNullOrWhiteSpace(QuarantineRoot)
         ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "DuplicateReview")

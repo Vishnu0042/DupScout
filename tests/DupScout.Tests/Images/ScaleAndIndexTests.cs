@@ -8,6 +8,7 @@ using Xunit.Abstractions;
 
 namespace DupScout.Tests.Images;
 
+[Collection("Timing")]
 public class ScaleAndIndexTests
 {
     private readonly ITestOutputHelper _out;

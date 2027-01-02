@@ -130,9 +130,10 @@ public partial class PhotosPage
     private void ErasePeople_Click(object s, RoutedEventArgs e)
     {
         if (PhotoIndexJob.IsRunning) { Dialogs.Info("Analysis is running", "Stop the analysis first (or wait for it to finish), then erase the face data."); return; }
-        if (!Dialogs.Confirm("Erase all face and people data?", "This deletes every stored face box, every face template, every person group with its names and every correction you made. Albums, the object results, your photos and everything else stay as they are. The safety copy of the database that was made before the 5.1 update (dupscout.db.bak-v5-people) is removed too. This cannot be undone.")) return;
-        Svc.Photos.Groups.EraseAll(); FaceCrops.Clear(); _openCollection = null; _ = ReloadAsync(); Flash("All face and people data erased.");
+        if (!Dialogs.Confirm("Erase all face and people data?", "This deletes every stored face box, every face template, every person group with its names and every correction you made. Albums, the object results, your photos and everything else stay as they are. The older copies of DupScout's database (made before updates, or set aside when it was found damaged) are deleted as well, because they can hold the same data; anything else that only they hold goes with them. This cannot be undone.")) return;
+        bool wiped = Svc.Photos.Groups.EraseAll(); FaceCrops.Clear(); _openCollection = null; _ = ReloadAsync(); Flash("All face and people data erased.");
         RefreshCollections();
+        if (!wiped) Dialogs.Warn("The erase is not complete", "The face and people data was removed from DupScout, but some of it may still be readable in files on disk. Close other DupScout windows and programs that use its data folder, make sure the disk is not full, and press the erase button again.");
     }
 
     // ================= albums and labels =================

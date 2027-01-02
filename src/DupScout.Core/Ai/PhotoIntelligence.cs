@@ -92,8 +92,10 @@ public sealed class PhotoIntelligence : IDisposable
     /// <summary>A model was removed: deletes what it produced (index entries, and for face recognition the templates and automatic groups) and forgets which model made it.</summary>
     public void RemoveResultsOf(ModelRole role)
     {
-        var kind = role switch { ModelRole.SimilarPhotos => AiKinds.Dino, ModelRole.TextSearch => AiKinds.Clip, ModelRole.Objects => AiKinds.Objects, ModelRole.FaceRecognition => AiKinds.People, _ => AiKinds.Faces };
-        DropResultsOfKind(kind); _store.ClearModelKey(kind); InvalidateCaches();
+        // by model, not by role: YuNet also helps make the face templates, so removing it drops those as well as the face boxes
+        foreach (var m in ModelCatalog.All.Where(m => m.Role == role))
+            foreach (var kind in ModelProvenance.KindsOf(m.Id)) { DropResultsOfKind(kind); _store.ClearModelKey(kind); }
+        InvalidateCaches();
     }
 
     /// <summary>What each running engine actually uses ("CPU" or "GPU (DirectML ...)"), plus any fallback reason.</summary>

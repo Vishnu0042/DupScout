@@ -69,7 +69,7 @@ public static class ResultsActions
         try
         {
             if (!File.Exists(path)) return false;
-            if (DupScout.App.RefSearch.Logic.RefSearchRules.IsRiskyToOpen(path)) return false;      // opening a program or script with the shell would RUN it; the Compare window never starts one
+            if (!DupScout.App.RefSearch.Logic.RefSearchRules.IsSafeToOpen(path)) return false;      // opening a program or script with the shell would RUN it; only known harmless types are handed over
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
             return true;
         }

@@ -34,7 +34,7 @@ public sealed record PhotoQuality(float Sharpness, float Brightness, float DarkS
     public static Mat? Grey256(string path)
     {
         var l = Preprocess.LoadUpright(path, Edge); if (l == null) return null;
-        var (bgra, w, h) = l.Value;
+        var (bgra, w, h) = Preprocess.LimitAspect(l.Value.Item1, l.Value.Item2, l.Value.Item3);
         var grey = new byte[w * h];
         for (int i = 0; i < w * h; i++)
         {

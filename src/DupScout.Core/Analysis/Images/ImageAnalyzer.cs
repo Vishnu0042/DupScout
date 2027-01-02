@@ -17,6 +17,14 @@ public sealed class ImageAnalyzer : IContentAnalyzer
         RelPerspective = "Perspective", RelPartial = "Partial overlap";
     const double ColorLimit = 80;   // mean abs RGB-block difference (0..255) that counts as "wildly different colour"
 
+    /// <summary>
+    /// Most pictures one picture is paired with by each hash tier (same orientation, rotated / mirrored, crop window, wide hash); without it, 20,000 near-identical files made 200 million
+    /// candidate records (about 10 GB). 128 is 8 x the local-feature cap and beyond a burst of look-alikes; the candidates then stay below about 4 x 128 per picture (some 25 KB).
+    /// The nearest 96 are kept, and of the rest the 32 that come first in file order, so that all members of a bigger set link to the same few pictures and still form one group.
+    /// </summary>
+    public const int MaxNeighbours = 128;
+    const int SharedNeighbours = 32;
+
     public string Kind => "image";
     public bool ReadsThroughGate => true;
     public int Version => ImageFeatures.FormatVersion;
@@ -98,7 +106,26 @@ public sealed class ImageAnalyzer : IContentAnalyzer
 
     private readonly record struct Cand(long A, long B, int Kind, int Orient, int Dist, int IA, int IB, int K, int J);
 
-    private sealed class Local(OrbLsh.Scratch? scratch) { public readonly List<int> Hits = new(); public readonly List<Cand> Out = new(); public readonly OrbLsh.Scratch? Scratch = scratch; }
+    private sealed class Local(OrbLsh.Scratch? scratch)
+    {
+        public readonly List<int> Hits = new(); public readonly List<Cand> Out = new(); public readonly OrbLsh.Scratch? Scratch = scratch;
+        /// <summary>The hits of one tier for the current picture: the best (distance, orientation or window) per other picture.</summary>
+        public readonly Dictionary<int, (int Dist, int Detail, int Orient)> Near = new();
+        public void Note(int j, int dist, int detail, int orient)
+        {
+            if (!Near.TryGetValue(j, out var cur) || (dist, detail, orient).CompareTo(cur) < 0) Near[j] = (dist, detail, orient);
+        }
+    }
+
+    /// <summary>The pictures of <see cref="Local.Near"/> that become candidates: all of them up to <see cref="MaxNeighbours"/>. The picture a reference search is about always stays.</summary>
+    private static IEnumerable<(int J, int Dist, int Orient)> Nearest(Local loc, List<FeatureItem> recs, long? focus, int k)
+    {
+        if (loc.Near.Count <= MaxNeighbours || recs[k].FileId == focus) return loc.Near.Select(x => (x.Key, x.Value.Dist, x.Value.Orient));
+        var all = loc.Near.Select(x => (Other: recs[x.Key].FileId == focus ? 0 : 1, x.Value.Dist, x.Value.Detail, J: x.Key, x.Value.Orient)).ToList();
+        all.Sort();
+        const int near = MaxNeighbours - SharedNeighbours;
+        return all.Take(near).Concat(all.Skip(near).OrderBy(x => x.J).Take(SharedNeighbours)).Select(x => (x.J, x.Dist, x.Orient));
+    }
 
     public IReadOnlyList<SimilarPair> Match(IReadOnlyList<FeatureItem> items, MatchContext ctx, CancellationToken ct)
     {
@@ -149,18 +176,23 @@ public sealed class ImageAnalyzer : IContentAnalyzer
             {
                 var fk = feats[k];
                 // 1. same orientation
-                loc.Hits.Clear(); index.Query(fk.P[0], R, loc.Hits);
+                loc.Hits.Clear(); loc.Near.Clear(); index.Query(fk.P[0], R, loc.Hits);
                 foreach (int j in loc.Hits)
                 {
-                    if (j <= k || SameBytes(recs[k], recs[j])) continue;
+                    if (j == k || SameBytes(recs[k], recs[j])) continue;
                     var fj = feats[j]; int p = ImageFeatures.Hamming(fk.P[0], fj.P[0]);
-                    if (ImageFeatures.Hamming(fk.D[0], fj.D[0]) > R + 4) continue;
-                    if (ImageFeatures.Hamming(fk.AHash, fj.AHash) > R + 12 || ImageFeatures.Hamming(fk.WHash, fj.WHash) > R + 12) continue;
+                    int dh = ImageFeatures.Hamming(fk.D[0], fj.D[0]), ah = ImageFeatures.Hamming(fk.AHash, fj.AHash), wh = ImageFeatures.Hamming(fk.WHash, fj.WHash);
+                    if (dh > R + 4) continue;
+                    if (ah > R + 12 || wh > R + 12) continue;
                     if (p * 2 > R && ImageHashing.ColorDistance(fk.Color, fj.Color, 0) > ColorLimit) continue;
-                    loc.Out.Add(Make(recs, k, j, 0, 0, p));
+                    loc.Note(j, p, dh + ah + wh, 0);
                 }
+                // the lower index is always the query side (what TryReuse assumes), whichever of the two found the other
+                foreach (var (j, p, _) in Nearest(loc, recs, ctx.FocusFileId, k)) loc.Out.Add(Make(recs, Math.Min(k, j), Math.Max(k, j), 0, 0, p));
                 // 2. rotated / mirrored: k transformed by o ~ j
                 if (rots)
+                {
+                    loc.Near.Clear();
                     for (int o = 1; o < ImageFeatures.Orientations; o++)
                     {
                         loc.Hits.Clear(); index.Query(fk.P[o], Ro, loc.Hits);
@@ -170,13 +202,15 @@ public sealed class ImageAnalyzer : IContentAnalyzer
                             var fj = feats[j]; int p = ImageFeatures.Hamming(fk.P[o], fj.P[0]);
                             if (ImageFeatures.Hamming(fk.D[o], fj.D[0]) > Ro + 4) continue;
                             if (p * 2 > Ro && ImageHashing.ColorDistance(fk.Color, fj.Color, o) > ColorLimit) continue;
-                            loc.Out.Add(Make(recs, k, j, 1, o, p));
+                            loc.Note(j, p, 0, o);
                         }
                     }
+                    foreach (var (j, p, o) in Nearest(loc, recs, ctx.FocusFileId, k)) loc.Out.Add(Make(recs, k, j, 1, o, p));
+                }
                 // 3. k is a crop: its full-image hash matches a window of image j
                 if (widx != null)
                 {
-                    loc.Hits.Clear(); widx.Query(fk.P[0], Rc, loc.Hits);
+                    loc.Hits.Clear(); loc.Near.Clear(); widx.Query(fk.P[0], Rc, loc.Hits);
                     foreach (int wpos in loc.Hits)
                     {
                         int j = wOwner[wpos];
@@ -184,8 +218,9 @@ public sealed class ImageAnalyzer : IContentAnalyzer
                         var fj = feats[j]; int slot = wSlot[wpos];
                         if (ImageFeatures.Hamming(fk.D[0], fj.WinD[slot]) > Rc + 4) continue;
                         if (!SimilarAspect(fk, fj)) continue;   // windows keep the owner's aspect ratio
-                        loc.Out.Add(Make(recs, k, j, 2, slot, ImageFeatures.Hamming(fk.P[0], fj.WinP[slot])));
+                        loc.Note(j, ImageFeatures.Hamming(fk.P[0], fj.WinP[slot]), 0, slot);
                     }
+                    foreach (var (j, p, slot) in Nearest(loc, recs, ctx.FocusFileId, k)) loc.Out.Add(Make(recs, k, j, 2, slot, p));
                 }
                 // 4. wide tier (geometric verification only): looser hash radius, plus local-feature retrieval for rotations / heavy crops / partial overlaps
                 if (geo)
@@ -207,15 +242,17 @@ public sealed class ImageAnalyzer : IContentAnalyzer
                         if (ranked.Count > OrbLsh.VerifyCap) { ranked.Sort((x, y) => y.Sig.CompareTo(x.Sig)); ranked.RemoveRange(OrbLsh.VerifyCap, ranked.Count - OrbLsh.VerifyCap); }
                         foreach (var (_, j) in ranked) loc.Out.Add(Make(recs, k, j, 3, 0, 32));
                     }
-                    loc.Hits.Clear(); index.Query(fk.P[0], Rw, loc.Hits);
+                    loc.Hits.Clear(); loc.Near.Clear(); index.Query(fk.P[0], Rw, loc.Hits);
                     foreach (int j in loc.Hits)
                     {
-                        if (j <= k || SameBytes(recs[k], recs[j])) continue;
+                        if (j == k || SameBytes(recs[k], recs[j])) continue;
                         var fj = feats[j]; int p = ImageFeatures.Hamming(fk.P[0], fj.P[0]);
                         if (p <= R) continue;                                   // already a standard candidate
-                        if (ImageFeatures.Hamming(fk.D[0], fj.D[0]) > Rw + 8) continue;
-                        loc.Out.Add(Make(recs, k, j, 3, 1, p));
+                        int dh = ImageFeatures.Hamming(fk.D[0], fj.D[0]);
+                        if (dh > Rw + 8) continue;
+                        loc.Note(j, p, dh, 1);
                     }
+                    foreach (var (j, p, _) in Nearest(loc, recs, ctx.FocusFileId, k)) loc.Out.Add(Make(recs, Math.Min(k, j), Math.Max(k, j), 3, 1, p));
                     if (widx != null)
                     {
                         loc.Hits.Clear(); widx.Query(fk.P[0], Rcw, loc.Hits);

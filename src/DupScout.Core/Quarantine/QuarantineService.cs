@@ -55,8 +55,11 @@ public sealed partial class QuarantineService
     private readonly Store _store; private readonly ILog _log; private readonly string _root;
     public string Root => _root;
 
-    public QuarantineService(Store store, string root, ILog? log = null)
+    private readonly string[] _formerRoots;     // review folders the user chose earlier, from the settings, never from the history
+
+    public QuarantineService(Store store, string root, ILog? log = null, IReadOnlyCollection<string>? formerRoots = null)
     {
+        _formerRoots = (formerRoots ?? Array.Empty<string>()).Where(System.IO.Path.IsPathFullyQualified).ToArray();
         _store = store; _log = log ?? NullLog.Instance; _root = System.IO.Path.GetFullPath(root);
         var key = DbKey(store);
         _opLock = Gates.GetOrAdd(key, _ => new object());
@@ -80,6 +83,7 @@ public sealed partial class QuarantineService
         foreach (var (path, kind) in selection)
         {
             string full;
+            if (ProtectedPaths.HasUnsafeName(path)) { refused.Add($"{path}: {ProtectedPaths.UnsafeNameReason}"); continue; }
             try { full = System.IO.Path.GetFullPath(path); } catch { refused.Add($"{path}: invalid path"); continue; }
             if (!seenSource.Add(full)) continue;
             if (Refusal(full) is { } block) { refused.Add($"{full}: {block.Reason}"); continue; }
@@ -164,11 +168,72 @@ public sealed partial class QuarantineService
     }
 
     /// <summary>True when a path recorded in the journal lies inside the review folder (the current one, or the one the operation was made with). The journal is a plain database / JSON file: a damaged or edited entry must not make DupScout move or delete a file that is not in the review folder.</summary>
-    private bool InReviewArea(string quarantinePath, string? opRoot)
+    private bool InReviewArea(string quarantinePath, long opId, string? opRoot, string? opRecord = null, Dictionary<string, HashSet<string>>? read = null)
     {
-        string full; try { full = ProtectedPaths.Full(quarantinePath); } catch { return false; }
-        if (IsInside(full, _root)) return true;
-        try { return !string.IsNullOrWhiteSpace(opRoot) && IsInside(full, ProtectedPaths.Full(opRoot)); } catch { return false; }
+        try
+        {
+            var full = ProtectedPaths.Full(quarantinePath);
+            if (IsInside(full, _root)) return !ThroughLink(full, _root);
+            foreach (var former in _formerRoots)
+                if (ProtectedPaths.Full(former).TrimEnd('\\') is var f && IsInside(full, f)) return !ThroughLink(full, f);
+            // The operation's folder comes from the database too. Another folder than today's is only believed when its own record of this
+            // operation, a file in that folder, names this very file; a folder on another computer is never asked.
+            if (string.IsNullOrWhiteSpace(opRoot) || ProtectedPaths.IsOtherComputer(opRoot)) return false;
+            var old = ProtectedPaths.Full(opRoot).TrimEnd('\\');
+            if (!IsInside(full, old) || ThroughLink(full, old)) return false;
+            // only the file name is taken from the history: a rebuilt history keeps each record's original name, which is not its new number
+            var name = System.IO.Path.GetFileName(opRecord ?? "");
+            if (!RecordName.IsMatch(name)) name = $"op-{opId}.json";
+            var record = System.IO.Path.Combine(old + "\\", "_manifests", name);
+            if (read == null || !read.TryGetValue(record, out var listed))
+            {
+                listed = new(StringComparer.OrdinalIgnoreCase);
+                if (File.Exists(record) && JsonSerializer.Deserialize<Manifest>(File.ReadAllText(record)) is { Items: { } items })
+                    foreach (var i in items) listed.Add(ProtectedPaths.Full(i.QuarantinePath));
+                if (read != null) read[record] = listed;
+            }
+            return listed.Contains(full);
+        }
+        catch { return false; }
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex RecordName = new(@"^op-\d+\.json$");
+
+    /// <summary>Whether a file the history says is in the review folder is still there. A place on another computer is only asked when it is in a folder the user chose.</summary>
+    public bool Holds(string quarantinePath)
+    {
+        if (ProtectedPaths.IsOtherComputer(quarantinePath)
+            && !_formerRoots.Append(_root).Any(r => quarantinePath.StartsWith(r.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))) return false;
+        return File.Exists(quarantinePath);
+    }
+
+    /// <summary>A folder or file link on the way from <paramref name="root"/> down to <paramref name="full"/> (the root itself may be one: the user chose it).</summary>
+    private static bool ThroughLink(string full, string root)
+    {
+        var cur = root.TrimEnd('\\') + "\\";
+        var parts = full[cur.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            cur = System.IO.Path.Combine(cur, parts[i]);
+            if ((i == parts.Length - 1 ? new FileInfo(cur).LinkTarget : new DirectoryInfo(cur).LinkTarget) != null) return true;
+        }
+        return false;
+    }
+
+    /// <summary>The record that may be rewritten after a restore: op-N.json directly in a _manifests folder of today's review folder, or of the operation's own when it is still there.</summary>
+    private bool IsOurRecord(string path, string? opRoot)
+    {
+        try
+        {
+            var full = ProtectedPaths.Full(path);
+            var dir = System.IO.Path.GetDirectoryName(full);
+            if (dir == null || !RecordName.IsMatch(System.IO.Path.GetFileName(full))) return false;
+            if (!string.Equals(System.IO.Path.GetFileName(dir), "_manifests", StringComparison.OrdinalIgnoreCase) || new DirectoryInfo(dir).LinkTarget != null) return false;
+            var parent = System.IO.Path.GetDirectoryName(dir)?.TrimEnd('\\');
+            bool Same(string folder) => string.Equals(parent, ProtectedPaths.Full(folder).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+            return Same(_root) || (_formerRoots.Any(Same) && File.Exists(full)) || (!string.IsNullOrWhiteSpace(opRoot) && !ProtectedPaths.IsOtherComputer(opRoot) && Same(opRoot) && File.Exists(full));
+        }
+        catch { return false; }
     }
 
     private static bool IsInside(string path, string root) =>
@@ -177,7 +242,11 @@ public sealed partial class QuarantineService
     private static string Sanitize(string name)
     {
         foreach (var c in System.IO.Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
-        return name.Length > 150 ? name[..150] : name;
+        if (name.Length <= 150) return name;
+        // only the stem is cut: "....exe.jpg" must never turn into "....exe"
+        var ext = System.IO.Path.GetExtension(name); if (ext.Length > 30) ext = ext[^30..];
+        int keep = 150 - ext.Length; if (char.IsHighSurrogate(name[keep - 1])) keep--;
+        return name[..keep].TrimEnd('.', ' ') + ext;
     }
 
     // ---------------- execute ----------------
@@ -223,9 +292,14 @@ public sealed partial class QuarantineService
     private OpResult ExecuteCore(QuarantinePlan plan, IProgress<(int Done, int Total)>? progress, CancellationToken ct)
     {
         if (RootProblem is { } rootProblem) throw new InvalidOperationException(rootProblem);       // nothing is journaled or touched when the review folder is unusable
+        _keeperHashes.Clear();
         long opId = InsertOp("Move", plan.Label, "Running", null);
         var manifestDir = System.IO.Path.Combine(_root, "_manifests"); Directory.CreateDirectory(manifestDir);
-        var manifestPath = System.IO.Path.Combine(manifestDir, $"op-{opId}.json");
+        if (new DirectoryInfo(manifestDir).LinkTarget != null) throw new InvalidOperationException("The review folder's _manifests folder is a link to somewhere else. Remove that link; DupScout does not write through it.");
+        // an earlier record (left by a lost or rebuilt history) keeps its name: this one takes the next free number
+        long number = opId;
+        while (File.Exists(System.IO.Path.Combine(manifestDir, $"op-{number}.json"))) number++;
+        var manifestPath = System.IO.Path.Combine(manifestDir, $"op-{number}.json");
         SetManifest(opId, manifestPath);
         var items = new List<(long Id, PlannedMove M)>();
         foreach (var m in plan.Moves) items.Add((InsertItem(opId, m.OriginalPath, m.QuarantinePath, m.Size, m.GroupLabel), m));
@@ -270,6 +344,7 @@ public sealed partial class QuarantineService
     private string? MoveOne(long itemId, PlannedMove m, CancellationToken ct)
     {
         var src = m.OriginalPath; var dst = m.QuarantinePath;
+        if (ProtectedPaths.HasUnsafeName(src)) throw new MoveRefusedException(RefusalKind.InvalidPath, ProtectedPaths.UnsafeNameReason);
         var srcInfo = new FileInfo(src);
         if (!srcInfo.Exists) throw new FileNotFoundException("Source no longer exists", src);
         if (Refusal(System.IO.Path.GetFullPath(src)) is { } block) throw new MoveRefusedException(block.Kind, block.Reason);
@@ -286,6 +361,17 @@ public sealed partial class QuarantineService
         var before = Hasher.Sha256Simple(src, ct);                // hash of what we are about to move
         if (m.ExpectedSha256 != null && !string.Equals(before, m.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
             throw new MoveRefusedException(RefusalKind.ChangedSinceScan, "its content is different from what the scan saw");
+        // "exact duplicate" may rest on a saved result or a cached hash: the file that stays is read again, so the last copy of these bytes never moves
+        if (m.GroupLabel == CategoryFolder(GroupKind.Exact) && m.Keepers is { Count: > 0 } twins)
+        {
+            bool unread = false;
+            if (!twins.OrderBy(k => ProtectedPaths.IsOtherComputer(k.Path)).Any(k => { var same = HoldsSameContent(k, before, ct); unread |= same == null; return same == true; }))
+                throw new MoveRefusedException(RefusalKind.KeeperMissing, unread
+                    ? "the copy that should stay could not be read (in use, offline or online-only), so nothing was moved"
+                    : "the copy that should stay no longer has the same content; scan again");
+        }
+        if (!sameVolume && (srcInfo.Attributes & FileAttributes.Encrypted) != 0)
+            throw new MoveRefusedException(RefusalKind.Protected, "it is encrypted, and the copy on the other drive would not be; choose a review folder on the same drive");
         SetItem(itemId, "Pending", null, null, before);
         var attrs = srcInfo.Attributes;
         if (sameVolume)
@@ -381,6 +467,17 @@ public sealed partial class QuarantineService
             d.Flush(true);
         }
         catch { if (created) RemoveOwn(tmp); throw; }
+        KeepDownloadMark(src, tmp);
+    }
+
+    /// <summary>A copy is a new file: without this, Windows would no longer warn that the content came from the internet. A drive that cannot hold the mark (FAT, some servers) is logged, not refused.</summary>
+    private void KeepDownloadMark(string from, string to)
+    {
+        byte[] mark;
+        try { mark = File.ReadAllBytes(from + ":Zone.Identifier"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { return; }
+        try { File.WriteAllBytes(to + ":Zone.Identifier", mark); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { _log.Warn("The downloaded-from-internet mark could not be kept on " + to + ": " + ex.Message); }
     }
 
     private const long GuardHashLimit = 64L << 20;
@@ -407,6 +504,24 @@ public sealed partial class QuarantineService
         if (readOnly) File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);       // the user approved the move; the verified copy keeps the read-only flag
         try { File.Delete(path); }
         catch { if (readOnly) { try { File.SetAttributes(path, attrs); } catch { } } throw; }
+    }
+
+    private readonly Dictionary<(string, long, DateTime), string> _keeperHashes = new();     // one operation: a kept file is read once, however many copies leave
+
+    // null: it could not be read (which says nothing about its content)
+    private bool? HoldsSameContent(KeeperRef k, string sha256, CancellationToken ct)
+    {
+        if (!KeeperIntact(k)) return false;
+        try
+        {
+            var fi = new FileInfo(k.Path);
+            if (((int)fi.Attributes & (0x00040000 | 0x00400000 | (int)FileAttributes.Offline)) != 0) return null;    // online-only: reading it would download it
+            var key = (k.Path, fi.Length, fi.LastWriteTimeUtc);
+            if (!_keeperHashes.TryGetValue(key, out var h)) _keeperHashes[key] = h = Hasher.Sha256Simple(k.Path, ct);
+            return string.Equals(h, sha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { return null; }
     }
 
     private static bool KeeperIntact(KeeperRef k)
@@ -445,6 +560,21 @@ public sealed partial class QuarantineService
     /// Restores items of an operation (or a subset) to their original locations, or into <paramref name="alternateFolder"/> when given
     /// (for example when the original folder or drive is gone). Never overwrites: collisions get a "(restored N)" suffix.
     /// </summary>
+    /// <summary>
+    /// <see cref="ProtectedPaths.RemovalBlockReason"/> for the place as spelled, and again for where Windows says its nearest existing folder really is (links, subst drives, short names).
+    /// A network place is judged by its name only: asking about it would contact that computer.
+    /// </summary>
+    private string? RestoreBlockReason(string wanted, bool mayContact)
+    {
+        if (ProtectedPaths.RemovalBlockReason(wanted, new[] { _root }) is { } no) return no;
+        if (ProtectedPaths.IsOtherComputer(wanted))       // short names over there are only expanded by asking it, which is for Restore, not for a preview
+            return mayContact ? ProtectedPaths.RemovalBlockReason(System.IO.Path.GetFullPath(ProtectedPaths.Local(wanted)), new[] { _root }) : null;
+        var full = ProtectedPaths.Local(wanted);
+        var dir = System.IO.Path.GetDirectoryName(full); var rest = System.IO.Path.GetFileName(full);
+        while (dir != null && !Directory.Exists(dir)) { rest = System.IO.Path.Combine(System.IO.Path.GetFileName(dir), rest); dir = System.IO.Path.GetDirectoryName(dir); }
+        return dir != null && ProtectedPaths.RealPath(dir) is { } real ? ProtectedPaths.RemovalBlockReason(System.IO.Path.Combine(real, rest), new[] { _root }) : null;
+    }
+
     public OpResult Restore(long opId, IReadOnlyCollection<long>? onlyItemIds = null, CancellationToken ct = default, string? alternateFolder = null)
     {
         lock (_opLock) { using (EnterOperation()) { Interlocked.Increment(ref _running); try { return RestoreCore(opId, onlyItemIds, ct, alternateFolder); } finally { Interlocked.Decrement(ref _running); } } }
@@ -454,7 +584,9 @@ public sealed partial class QuarantineService
     {
         var items = GetItems(opId).Where(i => i.State == "Moved" && (onlyItemIds == null || onlyItemIds.Contains(i.Id))).ToList();
         if (items.Count == 0) return new OpResult(0, 0, 0, Array.Empty<string>());        // already restored (or nothing selected): no journal entry for a restore that did nothing
-        var opRoot = ListOps().FirstOrDefault(o => o.Id == opId)?.Root;
+        var op = ListOps().FirstOrDefault(o => o.Id == opId); var opRoot = op?.Root;
+        var read = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var swept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long restoreOp = InsertOp("Restore", $"Restore of operation {opId}", "Running", opId);
         int ok = 0, fail = 0; var msgs = new List<string>(); var outcomes = new List<FileOutcome>();
         foreach (var it in items)
@@ -462,24 +594,26 @@ public sealed partial class QuarantineService
             if (ct.IsCancellationRequested) break;
             try
             {
+                if (!InReviewArea(it.QuarantinePath, opId, opRoot, op?.ManifestPath, read)) throw new UnauthorizedAccessException("The saved location of this file is outside the review folder, so it was not touched (the journal may have been edited or damaged).");
                 if (!File.Exists(it.QuarantinePath)) throw new FileNotFoundException("Quarantined file is missing", it.QuarantinePath);
-                if (!InReviewArea(it.QuarantinePath, opRoot)) throw new UnauthorizedAccessException("The saved location of this file is outside the review folder, so it was not touched (the journal may have been edited or damaged).");
                 string wanted;
                 if (alternateFolder == null)
                 {
-                    if (ProtectedPaths.IsProtected(it.OriginalPath)) throw new UnauthorizedAccessException("Original location is protected; restore manually");
+                    // nothing is ever moved out of these places, so a record that says so is wrong (and could be planted to put a program where Windows starts it)
+                    if (RestoreBlockReason(it.OriginalPath, mayContact: true) is { } no) throw new UnauthorizedAccessException("Original location is protected; restore manually. " + no);
                     wanted = it.OriginalPath;
                 }
                 else
                 {
                     wanted = System.IO.Path.Combine(alternateFolder, System.IO.Path.GetFileName(it.OriginalPath));
-                    if (ProtectedPaths.RemovalBlockReason(wanted, new[] { _root }) is { } why) throw new UnauthorizedAccessException("The chosen folder is not allowed: " + why);
+                    if (RestoreBlockReason(wanted, mayContact: true) is { } why) throw new UnauthorizedAccessException("The chosen folder is not allowed: " + why);
                 }
                 var realWanted = ResolveLinks(System.IO.Path.GetFullPath(wanted));
                 if (!string.Equals(realWanted, System.IO.Path.GetFullPath(wanted), StringComparison.OrdinalIgnoreCase) && ProtectedPaths.RemovalBlockReason(realWanted, new[] { _root }) is { } linkWhy)
                     throw new UnauthorizedAccessException("A folder link on the restore path leads into a protected place: " + linkWhy);
                 var target = UniqueRestorePath(wanted);
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(target)!);
+                if (System.IO.Path.GetDirectoryName(target) is { } folder && ProtectedPaths.IsOtherComputer(folder) && swept.Add(folder)) SettleRestoreTemps(folder);
                 bool same = string.Equals(System.IO.Path.GetPathRoot(it.QuarantinePath), System.IO.Path.GetPathRoot(target), StringComparison.OrdinalIgnoreCase) && SameRealVolume(it.QuarantinePath, target);
                 var mtime = File.GetLastWriteTimeUtc(it.QuarantinePath); var ctime = File.GetCreationTimeUtc(it.QuarantinePath); var attrs = File.GetAttributes(it.QuarantinePath);
                 // What is in the review folder NOW is what gets restored: the file may have been edited there in Explorer (rotated, renamed content, ...).
@@ -487,6 +621,8 @@ public sealed partial class QuarantineService
                 var current = Hasher.Sha256Simple(it.QuarantinePath, ct);
                 bool edited = it.Sha256 != null && !string.Equals(current, it.Sha256, StringComparison.OrdinalIgnoreCase);
                 string? leftover = null;
+                if (!same && (attrs & FileAttributes.Encrypted) != 0)
+                    throw new UnauthorizedAccessException("It is encrypted, and a copy on another drive would not be. Restore it to the drive the review folder is on.");
                 if (same) File.Move(it.QuarantinePath, target, overwrite: false);       // atomic rename: content cannot change
                 else
                 {
@@ -528,7 +664,7 @@ public sealed partial class QuarantineService
         }
         SetOpState(restoreOp, fail == 0 ? "Completed" : ok == 0 ? "Failed" : "Partial");
         var manifestPath = GetOpManifest(opId);
-        if (manifestPath != null) WriteManifest(opId, null, manifestPath);
+        if (manifestPath != null && IsOurRecord(manifestPath, opRoot)) WriteManifest(opId, null, manifestPath);
         return new OpResult(restoreOp, ok, fail, msgs, outcomes);
     }
 
@@ -539,13 +675,20 @@ public sealed partial class QuarantineService
     public List<RestoreTarget> PreviewRestore(IEnumerable<QuarantineItem> items, string? alternateFolder = null)
     {
         var l = new List<RestoreTarget>(); var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ops = ListOps().ToDictionary(o => o.Id);
+        var read = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var it in items)
         {
+            var op = ops.GetValueOrDefault(it.OpId);
+            if (!InReviewArea(it.QuarantinePath, it.OpId, op?.Root, op?.ManifestPath, read))
+            { l.Add(new(it, it.OriginalPath, RestoreIssue.SourceMissing, "Its saved location is outside the review folder, so it will not be touched.")); continue; }
             if (!File.Exists(it.QuarantinePath)) { l.Add(new(it, it.OriginalPath, RestoreIssue.SourceMissing, "No longer in the review folder (it was removed there), so it cannot be restored.")); continue; }
             string wanted = alternateFolder == null ? it.OriginalPath : System.IO.Path.Combine(alternateFolder, System.IO.Path.GetFileName(it.OriginalPath));
             var dir = System.IO.Path.GetDirectoryName(wanted) ?? "";
-            if (alternateFolder == null ? ProtectedPaths.IsProtected(wanted) : ProtectedPaths.RemovalBlockReason(wanted, new[] { _root }) != null)
+            if (RestoreBlockReason(wanted, mayContact: false) != null)
             { l.Add(new(it, wanted, RestoreIssue.Protected, "The original place is a protected Windows location. Choose another folder.")); continue; }
+            if (ProtectedPaths.IsNetworkPath(wanted))       // a preview asks the other computer nothing; Restore itself never overwrites
+            { l.Add(new(it, wanted, RestoreIssue.None, "A network location. It is contacted only when you press Restore.")); continue; }
             var root = System.IO.Path.GetPathRoot(wanted);
             if (!string.IsNullOrEmpty(root) && !Directory.Exists(root)) { l.Add(new(it, wanted, RestoreIssue.DriveMissing, $"The drive {root.TrimEnd((char)92)} is not connected. Reconnect it, or choose another folder.")); continue; }
             var target = wanted; bool renamed = false;
@@ -604,13 +747,14 @@ public sealed partial class QuarantineService
             try
             {
                 if (!Directory.Exists(dir)) return;
-                foreach (var f in Directory.EnumerateFiles(dir, "*" + PartialSuffix, inReview ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly).ToList())
+                var walk = new EnumerationOptions { RecurseSubdirectories = inReview, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };   // never through folder links
+                foreach (var f in Directory.EnumerateFiles(dir, "*" + PartialSuffix, walk).ToList())
                 {
                     if (!inReview && !RestoreTempName.IsMatch(System.IO.Path.GetFileName(f))) continue;
                     if (File.GetLastWriteTimeUtc(f) > limit) continue;
                     if (inReview)
                     {
-                        var it = items.FirstOrDefault(i => string.Equals(System.IO.Path.GetFullPath(i.QuarantinePath + PartialSuffix), System.IO.Path.GetFullPath(f), StringComparison.OrdinalIgnoreCase));
+                        var it = items.FirstOrDefault(i => string.Equals(ProtectedPaths.Full(i.QuarantinePath + PartialSuffix), ProtectedPaths.Full(f), StringComparison.OrdinalIgnoreCase));
                         if (it == null) { _log.Warn("Kept an unfinished copy that no journal entry explains (after a power cut it can be the only copy left): " + f); continue; }
                         if (SettleItemPartial(it)) n++;
                     }
@@ -626,8 +770,23 @@ public sealed partial class QuarantineService
             try { if (System.IO.Path.GetDirectoryName(it.OriginalPath) is { Length: > 0 } d1) dirs.Add(d1); if (it.RestoredPath != null && System.IO.Path.GetDirectoryName(it.RestoredPath) is { Length: > 0 } d2) dirs.Add(d2); } catch { }
             if (dirs.Count >= 1000) break;
         }
-        foreach (var d in dirs.Where(d => !IsInside(d + "\\", _root))) Sweep(d, false);
+        // stored network places are left alone at startup: merely looking would contact another computer
+        foreach (var d in dirs.Where(d => !IsInside(d + "\\", _root) && !ProtectedPaths.IsOtherComputer(d))) Sweep(d, false);
         return n;
+    }
+
+    // startup does not contact other computers, so their leftovers wait for an explicit restore into the same folder
+    private void SettleRestoreTemps(string folder)
+    {
+        try
+        {
+            var limit = DateTime.UtcNow - TimeSpan.FromMinutes(10);
+            var temps = Directory.EnumerateFiles(folder, "~*" + PartialSuffix).Where(f => RestoreTempName.IsMatch(System.IO.Path.GetFileName(f)) && File.GetLastWriteTimeUtc(f) <= limit).ToList();
+            if (temps.Count == 0) return;
+            var items = ListOps().Where(o => o.Kind == "Move").Take(50).SelectMany(o => GetItems(o.Id)).ToList();
+            foreach (var t in temps) SettleRestoreTemp(t, items);
+        }
+        catch (Exception ex) { _log.Warn("Could not tidy " + folder + ": " + ex.Message); }
     }
 
     /// <summary>
@@ -642,7 +801,8 @@ public sealed partial class QuarantineService
         try
         {
             if (!File.Exists(partial)) return false;
-            bool original = File.Exists(it.OriginalPath), final = File.Exists(it.QuarantinePath);
+            // an original on another computer is not asked about; a complete verified copy is then simply kept under its real name
+            bool original = !ProtectedPaths.IsOtherComputer(it.OriginalPath) && File.Exists(it.OriginalPath), final = File.Exists(it.QuarantinePath);
             bool complete = it.Sha256 != null && new FileInfo(partial).Length == it.Size && string.Equals(Hasher.Sha256Simple(partial), it.Sha256, StringComparison.OrdinalIgnoreCase);
             if (complete && !original && !final)
             {
@@ -669,9 +829,9 @@ public sealed partial class QuarantineService
         {
             var dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(temp));
             long len = new FileInfo(temp).Length;
-            bool InDir(string? p) { try { return p != null && string.Equals(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(p)), dir, StringComparison.OrdinalIgnoreCase); } catch { return false; } }
+            bool InDir(string? p) { try { return p != null && string.Equals(System.IO.Path.GetDirectoryName(ProtectedPaths.Full(p)), dir, StringComparison.OrdinalIgnoreCase); } catch { return false; } }
             var orphans = items.Where(i => (InDir(i.OriginalPath) || InDir(i.RestoredPath)) && i.Size == len
-                                           && !File.Exists(i.QuarantinePath) && !(i.RestoredPath != null && File.Exists(i.RestoredPath))).ToList();
+                                           && !Holds(i.QuarantinePath) && !(i.RestoredPath != null && Holds(i.RestoredPath))).ToList();   // a place not asked about counts as gone: the temp is then kept or put back, never removed
             if (orphans.Count == 0) { RemoveOwn(temp); return !File.Exists(temp); }
             var sha = Hasher.Sha256Simple(temp);
             var match = orphans.FirstOrDefault(i => string.Equals(i.Sha256, sha, StringComparison.OrdinalIgnoreCase));
@@ -693,9 +853,12 @@ public sealed partial class QuarantineService
         {
             foreach (var it in GetItems(op.Id).Where(i => i.State is "Pending" or "Copied" or "Verified"))
             {
+                if (ProtectedPaths.IsOtherComputer(it.QuarantinePath) && !IsInside(it.QuarantinePath, _root)) continue;
                 SettleItemPartial(it);        // an unfinished copy from the crash: removed while the original is in place, completed when it is the verified last copy, otherwise kept
-                bool src = File.Exists(it.OriginalPath), dst = File.Exists(it.QuarantinePath);
-                if (!src && dst) SetItem(it.Id, "Moved", "recovered after interruption", null);                   // move had completed
+                bool asked = !ProtectedPaths.IsOtherComputer(it.OriginalPath);
+                bool src = asked && File.Exists(it.OriginalPath), dst = File.Exists(it.QuarantinePath);
+                if (!asked && !dst) SetItem(it.Id, "Failed", "interrupted; the original is on another computer and was not checked", null);
+                else if (!src && dst) SetItem(it.Id, "Moved", "recovered after interruption", null);                   // move had completed
                 else if (src && !dst) SetItem(it.Id, "Failed", "interrupted before the move; original untouched", null);
                 else if (src && dst) SetItem(it.Id, "Failed", "interrupted after the copy was verified; the original was not removed and a verified copy exists in the review folder (safe to ignore)", null);
                 else SetItem(it.Id, "Failed", "neither original nor quarantined copy found", null);
@@ -710,7 +873,7 @@ public sealed partial class QuarantineService
     public int ReimportManifests()
     {
         var dir = System.IO.Path.Combine(_root, "_manifests");
-        if (!Directory.Exists(dir)) return 0;
+        if (!Directory.Exists(dir) || new DirectoryInfo(dir).LinkTarget != null) return 0;
         var known = new HashSet<string>(ListOps().Select(o => o.ManifestPath ?? ""), StringComparer.OrdinalIgnoreCase);
         int n = 0;
         foreach (var f in Directory.EnumerateFiles(dir, "op-*.json"))
@@ -724,9 +887,13 @@ public sealed partial class QuarantineService
                 SetManifest(id, f);
                 foreach (var i in man.Items)
                 {
-                    if (!InReviewArea(i.QuarantinePath, null)) { _log.Warn($"Manifest {f}: an entry points outside the review folder and was not imported"); continue; }
+                    if (!InReviewArea(i.QuarantinePath, id, null)) { _log.Warn($"Manifest {f}: an entry points outside the review folder and was not imported"); continue; }
+                    if (!System.IO.Path.IsPathFullyQualified(i.OriginalPath)) { _log.Warn($"Manifest {f}: an entry without a full original path was not imported"); continue; }
+                    var restored = i.RestoredPath is { } r && System.IO.Path.IsPathFullyQualified(r) && !ProtectedPaths.IsNetworkPath(r) ? r : null;   // only shown and previewed, never needed to restore
+                    // startup recovery looks for the original of an unfinished move; for an imported record naming another computer that is not done
+                    var state = i.State is "Pending" or "Copied" or "Verified" && ProtectedPaths.IsNetworkPath(i.OriginalPath) ? (File.Exists(i.QuarantinePath) ? "Moved" : "Failed") : i.State;
                     long iid = InsertItem(id, i.OriginalPath, i.QuarantinePath, i.Size, null);
-                    SetItem(iid, i.State, i.Error, i.RestoredPath, i.Sha256);
+                    SetItem(iid, state, i.Error, restored, i.Sha256);
                 }
                 n++;
             }
@@ -756,7 +923,7 @@ public sealed partial class QuarantineService
         cmd.Parameters.AddWithValue("@o", opId);
         using var r = cmd.ExecuteReader(); var l = new List<QuarantineItem>();
         while (r.Read()) l.Add(new QuarantineItem(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4),
-            r.IsDBNull(5) ? 0 : r.GetInt64(5), r.GetString(6), r.IsDBNull(7) ? null : r.GetString(7), r.IsDBNull(8) ? null : r.GetString(8)));
+            r.IsDBNull(5) ? 0 : Math.Clamp(r.GetInt64(5), 0, long.MaxValue >> 20), r.GetString(6), r.IsDBNull(7) ? null : r.GetString(7), r.IsDBNull(8) ? null : r.GetString(8)));
         return l;
     }
 
@@ -809,8 +976,10 @@ public sealed partial class QuarantineService
         var items = GetItems(opId).Select(i => new ManifestItem(i.OriginalPath, i.QuarantinePath, i.Sha256, i.Size, i.State, i.Error, i.RestoredPath)).ToList();
         var op = ListOps().First(o => o.Id == opId);
         var json = JsonSerializer.Serialize(new Manifest(label ?? op.Label, op.State, op.CreatedUtc, items), new JsonSerializerOptions { WriteIndented = true });
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, json);
-        File.Move(tmp, path, overwrite: true);                    // atomic manifest replace
+        // a new, unguessable name: a link planted in the folder under a known one would be written through
+        var tmp = path + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+        using (var f = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) f.Write(System.Text.Encoding.UTF8.GetBytes(json));
+        try { File.Move(tmp, path, overwrite: true); }            // atomic manifest replace
+        catch { RemoveOwn(tmp); throw; }
     }
 }

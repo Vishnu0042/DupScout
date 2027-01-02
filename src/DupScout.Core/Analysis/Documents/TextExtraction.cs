@@ -124,10 +124,68 @@ internal sealed class SafeZip : IDisposable
     public void Dispose() => _zip.Dispose();
 }
 
+/// <summary>
+/// The one XML reader for document parts (scan extraction and preview). It refuses XML that costs far more to read than its size suggests:
+/// deep nesting (the reader keeps state for every open element, and building a tree from it takes quadratic time), text cut into very many
+/// neighbouring pieces by comments or processing instructions (a tree joins them one at a time: quadratic), and, on request, one item with
+/// too many nodes. Real Office, OpenDocument and EPUB files stay far below every limit.
+/// </summary>
+internal sealed class GuardedXmlReader(XmlReader inner, int maxDepth) : XmlReader
+{
+    private const long MaxJoinedChars = 64_000_000;     // characters copied while joining neighbouring text pieces, per part
+    private long _run, _joined; private int _nodes, _left = int.MaxValue;
+    public CancellationToken Cancel { get; set; }
+
+    /// <summary>At most this many further nodes (for one row or one shared string that is about to be loaded into memory).</summary>
+    public void AllowNodes(int count) => _left = count;
+
+    public override bool Read()
+    {
+        if (!inner.Read()) return false;
+        if (inner.Depth > maxDepth) throw new InvalidDataException("XML nested too deeply");
+        if ((++_nodes & 0xFFF) == 0) Cancel.ThrowIfCancellationRequested();
+        if (--_left < 0) throw new InvalidDataException("XML item too large");
+        if (inner.NodeType is XmlNodeType.Text or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace)
+        {
+            if (_run > 0 && (_joined += _run) > MaxJoinedChars) throw new InvalidDataException("XML text split into too many pieces");
+            _run += inner.Value.Length;
+        }
+        else _run = 0;
+        return true;
+    }
+
+    public override int AttributeCount => inner.AttributeCount;
+    public override string BaseURI => inner.BaseURI;
+    public override int Depth => inner.Depth;
+    public override bool EOF => inner.EOF;
+    public override bool IsEmptyElement => inner.IsEmptyElement;
+    public override string LocalName => inner.LocalName;
+    public override string NamespaceURI => inner.NamespaceURI;
+    public override XmlNameTable NameTable => inner.NameTable;
+    public override XmlNodeType NodeType => inner.NodeType;
+    public override string Prefix => inner.Prefix;
+    public override ReadState ReadState => inner.ReadState;
+    public override string Value => inner.Value;
+    public override string GetAttribute(int i) => inner.GetAttribute(i);
+    public override string? GetAttribute(string name) => inner.GetAttribute(name);
+    public override string? GetAttribute(string name, string? ns) => inner.GetAttribute(name, ns);
+    public override string? LookupNamespace(string prefix) => inner.LookupNamespace(prefix);
+    public override bool MoveToAttribute(string name) => inner.MoveToAttribute(name);
+    public override bool MoveToAttribute(string name, string? ns) => inner.MoveToAttribute(name, ns);
+    public override bool MoveToElement() => inner.MoveToElement();
+    public override bool MoveToFirstAttribute() => inner.MoveToFirstAttribute();
+    public override bool MoveToNextAttribute() => inner.MoveToNextAttribute();
+    public override bool ReadAttributeValue() => inner.ReadAttributeValue();
+    public override void ResolveEntity() => inner.ResolveEntity();
+    protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); }
+}
+
 internal static class Xml
 {
+    public const int MaxDepth = 256;
+
     /// <summary>DTDs are prohibited outright (XXE / entity bombs => XmlException => document skipped); no resolver.</summary>
-    public static XmlReader Create(Stream s) => XmlReader.Create(s, new XmlReaderSettings
+    public static GuardedXmlReader Create(Stream s, int maxDepth = MaxDepth) => new(XmlReader.Create(s, new XmlReaderSettings
     {
         DtdProcessing = DtdProcessing.Prohibit,
         XmlResolver = null,
@@ -137,7 +195,7 @@ internal static class Xml
         IgnoreComments = true,
         IgnoreProcessingInstructions = true,
         CloseInput = false,
-    });
+    }), maxDepth);
 
     /// <summary>
     /// Generic text walker. Text nodes inside <paramref name="textElements"/> (or everywhere when null) are appended;

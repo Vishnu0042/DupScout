@@ -449,10 +449,12 @@ public sealed class SecurityReviewTests : IDisposable
             if (!Regex.IsMatch(text, @"Process\.Start\(|new ProcessStartInfo\(|new System\.Diagnostics\.ProcessStartInfo\(")) continue;
             found.Add(Path.GetFileName(f));
             // a file that hands a scanned file to the shell (UseShellExecute = true with a path of the user's files) must refuse programs and scripts first
-            if (Regex.IsMatch(text, @"ProcessStartInfo\((path|r\.FullPath)\)\s*\{\s*UseShellExecute\s*=\s*true")) Assert.Contains("IsRiskyToOpen", text);
+            if (Regex.IsMatch(text, @"ProcessStartInfo\((path|r\.FullPath)\)\s*\{\s*UseShellExecute\s*=\s*true")) Assert.Contains("IsSafeToOpen", text);
+            // a bare program name is looked for next to DupScout and in the working folder before Windows: every program is started by its full path
+            Assert.DoesNotMatch(@"ProcessStartInfo\(""[^""\\]+\.exe""", text);
         }
         Assert.Equal(expected.OrderBy(x => x), found);
-        Assert.Contains("IsRiskyToOpen", File.ReadAllText(Path.Combine(RepoRoot(), "src", "DupScout.App", "Results", "ResultsActions.cs")));
+        Assert.Contains("IsSafeToOpen", File.ReadAllText(Path.Combine(RepoRoot(), "src", "DupScout.App", "Results", "ResultsActions.cs")));
         var sched = File.ReadAllText(Path.Combine(RepoRoot(), "src", "DupScout.App", "Services", "ScheduleService.cs"));
         Assert.True(sched.IndexOf("IndexOfAny(new[] { '\"'", StringComparison.Ordinal) is var i && i > 0 && i < sched.IndexOf("var tr = ", StringComparison.Ordinal), "the schedule name must be checked before it is put into a command line");
     }

@@ -171,7 +171,7 @@
             <TextBlock Text="Storage and data" Style="{StaticResource SubtitleText}" Margin="2,0,0,10" AutomationProperties.HeadingLevel="Level2" />
             <Border Style="{StaticResource SettingGroup}">
                 <StackPanel>
-                    <ctl:SettingRow Glyph="&#xE74D;" Title="Scan index and cache" Description="DupScout remembers what it has seen so repeat scans are fast. Clearing it forgets scan results and history. Your files are never touched, and files in the review folder can still be restored.">
+                    <ctl:SettingRow Glyph="&#xE74D;" Title="Scan index and cache" Description="DupScout remembers what it has seen so repeat scans are fast. Clearing it forgets scan results and history and deletes the older copies of the database. Your files are never touched, and files in the review folder can still be restored.">
                         <Button Style="{StaticResource DangerButton}" Content="Clear..." Click="ClearIndex_Click" AutomationProperties.Name="Clear the scan index and cache" />
                     </ctl:SettingRow>
                     <ctl:SettingRow Glyph="&#xE8B7;" Title="Data folder" Description="{Binding DataDir}"><Button Style="{StaticResource SecondaryButton}" Content="Open" Tag="data" Click="OpenPath_Click" AutomationProperties.Name="Open the data folder" /></ctl:SettingRow>

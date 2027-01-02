@@ -124,6 +124,9 @@ public sealed class TriageSession : IDisposable
             var row = store.GetSession(id) ?? throw new InvalidOperationException("That session no longer exists.");
             Name = row.Name; Source = row.Source; Config = row.Config; CursorItem = row.CursorItem; Filter = row.Filter; Finished = row.Finished;
             _items = store.LoadItems(id);
+            // an edited database must not make the app ask about, or preview, a file from anywhere else
+            var inside = ProtectedPaths.Full(Source).TrimEnd('\\') + "\\";
+            _items.RemoveAll(i => { try { return !ProtectedPaths.Full(i.Path).StartsWith(inside, StringComparison.OrdinalIgnoreCase); } catch { return true; } });
             _moves = store.LoadMoves(id);
         }
         catch { _lease.Release(); _lease.Dispose(); throw; }

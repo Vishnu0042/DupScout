@@ -182,6 +182,17 @@ public class RefSearchLogicTests
     [InlineData(@"C:\x.exe\photo.jpg", false)] [InlineData(@"C:\x\photo.jpg.", false)] [InlineData(@"C:\x\report.docx", false)] [InlineData(@"C:\x\archive.tar.gz", false)]
     public void Whole_paths_are_judged_by_what_the_shell_would_really_open(string path, bool risky) => Assert.Equal(risky, RefSearchRules.IsRiskyToOpen(path));
 
+    // The shell runs "Invoice.cmd" when asked to open a file called "Invoice", so only a name with a known, harmless extension is ever handed to it.
+    [Theory]
+    [InlineData(@"C:\x\photo.JPG", true)] [InlineData(@"C:\x\a.pdf", true)] [InlineData(@"C:\x\a.mp4", true)] [InlineData(@"C:\x\a.docx", true)] [InlineData(@"C:\x\old.doc", true)] [InlineData(@"C:\x\a.zip", true)] [InlineData(@"C:\x\notes.txt", true)]
+    [InlineData(@"C:\x\Invoice", false)] [InlineData(@"C:\x.pdf\Invoice", false)] [InlineData(@"C:\x\photo. jpg", false)] [InlineData(@"C:\x\photo.jpg ", false)] [InlineData(@"C:\x\photo.jpg.", false)] [InlineData(@"C:\x\a.txt:run.exe", false)]
+    [InlineData(@"C:\x\a.exe", false)] [InlineData(@"C:\x\a.cmd", false)] [InlineData(@"C:\x\a.pyc", false)] [InlineData(@"C:\x\a.wsb", false)] [InlineData(@"C:\x\a.xlsb", false)] [InlineData(@"C:\x\a.html", false)] [InlineData(@"C:\x\a.m3u", false)] [InlineData(@"C:\x\a.something-new", false)]
+    public void Only_known_harmless_types_are_handed_to_the_shell(string path, bool safe) => Assert.Equal(safe, RefSearchRules.IsSafeToOpen(path));
+
+    [Theory]
+    [InlineData(@"C:\x\a.exe", true)] [InlineData(@"C:\x\a.something-new", true)] [InlineData(@"C:\x\Invoice", false)] [InlineData(@"C:\x\photo. jpg", false)] [InlineData(@"C:\x\setup.exe.", false)] [InlineData(@"C:\x\a.", false)]
+    public void A_name_the_shell_could_complete_with_another_extension_is_never_opened(string path, bool complete) => Assert.Equal(complete, RefSearchRules.HasCompleteExtension(path));
+
     [Fact]
     public void No_match_note_is_honest()
     {

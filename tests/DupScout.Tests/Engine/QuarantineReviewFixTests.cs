@@ -197,14 +197,14 @@ public class QuarantineReviewFixTests
 
     // ---------- 10: erase people data also removes the pre-update copy that holds it ----------
     [Fact]
-    public void Erasing_people_data_removes_the_people_safety_copy_and_leaves_the_other_copies()
+    public void Erasing_people_data_removes_the_safety_copies_which_all_can_hold_it()
     {
         using var e = new TestEnv();
         var people = e.Db.Path + ".bak-v5-people"; var part = people + ".partial"; var v4 = e.Db.Path + ".bak-v4";
         foreach (var f in new[] { people, part, v4 }) File.WriteAllText(f, "copy of rows");
         e.Store.ClearPeopleData();
         Assert.False(File.Exists(people)); Assert.False(File.Exists(part));
-        Assert.True(File.Exists(v4));
+        Assert.False(File.Exists(v4));       // a version 4 database holds typed person names and face boxes
     }
 
     // ---------- 3: headless scheduled run never shows a dialog ----------

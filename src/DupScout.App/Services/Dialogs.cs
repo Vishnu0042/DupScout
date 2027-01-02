@@ -35,14 +35,14 @@ public static class Dialogs
         try
         {
             Directory.CreateDirectory(path);
-            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(DupScout.App.Controls.ShellActions.Explorer, $"\"{path}\"") { UseShellExecute = true });
         }
         catch (Exception ex) { Warn("Could not open folder", ex.Message); }
     }
 
     public static void RevealFile(string path)
     {
-        try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }
+        try { Process.Start(new ProcessStartInfo(DupScout.App.Controls.ShellActions.Explorer, $"/select,\"{path}\"") { UseShellExecute = true }); }
         catch { /* best effort */ }
     }
 }

@@ -40,7 +40,7 @@ public sealed class ItemRow
         var state = ReviewLogic.StateOf(i.State, reviewFileExists);
         Entry = new ReviewEntry(Path.GetFileName(i.OriginalPath), i.OriginalPath, i.Size, batch.Op.CreatedUtc, state, batch.Id);
         Category = FileTypes.Classify(Path.GetExtension(i.OriginalPath).ToLowerInvariant());
-        ThumbPath = state == ReviewState.InFolder ? i.QuarantinePath : state == ReviewState.Restored && !string.IsNullOrEmpty(i.RestoredPath) ? i.RestoredPath : null;
+        ThumbPath = state == ReviewState.InFolder ? i.QuarantinePath : state == ReviewState.Restored && !string.IsNullOrEmpty(i.RestoredPath) && !DupScout.Core.Scanning.ProtectedPaths.IsNetworkPath(i.RestoredPath) ? i.RestoredPath : null;
     }
     public long Id => Item.Id;
     public string Name => Entry.Name;
@@ -187,7 +187,7 @@ public sealed partial class QuarantineViewModel : ObservableObject
                 {
                     var b = new BatchRow(op); bl.Add(b);
                     foreach (var it in svc.GetItems(op.Id).Where(i => i.State != "Pending"))
-                        il.Add(new ItemRow(it, b, it.State != "Moved" || File.Exists(it.QuarantinePath)));
+                        il.Add(new ItemRow(it, b, it.State != "Moved" || svc.Holds(it.QuarantinePath)));
                 }
                 foreach (var b in bl) { var mine = il.Where(r => r.Batch == b && r.State == ReviewState.InFolder).ToList(); b.InFolder = mine.Count; b.BytesInFolder = mine.Sum(r => r.Item.Size); }
                 return (bl, il);
@@ -240,7 +240,11 @@ public sealed partial class QuarantineViewModel : ObservableObject
             var results = await Task.Run(() => items.GroupBy(i => i.OpId).Select(g => svc.Restore(g.Key, g.Select(i => i.Id).ToList(), default, alternateFolder)).ToList());
             int ok = results.Sum(r => r.Succeeded), fail = results.Sum(r => r.Failed);
             var problems = results.SelectMany(r => r.Files).Where(f => f.Kind != OutcomeKind.Moved).ToList();
-            if (fail == 0) SetStatus($"{ReviewLogic.Plural(ok, "file is", "files are")} back {(alternateFolder == null ? "in the original folders" : "in " + alternateFolder)}. Each one was checked against the original.", Severity.Success, "Put back");
+            // a file edited in the review folder is put back as it is now: say so, not that it matched the original
+            int changed = results.SelectMany(r => r.Files).Count(f => f.Kind == OutcomeKind.Moved && f.Headline.Contains("changed"));
+            string back = $"{ReviewLogic.Plural(ok, "file is", "files are")} back {(alternateFolder == null ? "in the original folders" : "in " + alternateFolder)}.";
+            if (fail == 0 && changed > 0) SetStatus($"{back} {ReviewLogic.Plural(changed, "file had", "files had")} been changed in the review folder after the move, and the changed content is what was put back. Check before opening.", Severity.Caution, "Put back, with changes");
+            else if (fail == 0) SetStatus(back + " Each one was checked against the original.", Severity.Success, "Put back");
             else SetStatus($"{ok:N0} put back, {fail:N0} could not be restored. " + string.Join("  ", problems.Take(2).Select(p => $"{Path.GetFileName(p.Path)}: {p.Headline}.")) + (problems.Count > 2 ? " Open the Problems view for the rest." : ""),
                 Severity.Caution, "Some files could not be put back");
             AppState.RaiseResultsChanged();

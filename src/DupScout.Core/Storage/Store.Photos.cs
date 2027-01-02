@@ -145,19 +145,25 @@ public sealed partial class Store
         return l;
     }
 
-    /// <summary>Deletes everything person-related: face boxes found by the detector and every person label with its assignments. Albums are kept.</summary>
-    public void ClearPeopleData()
+    /// <summary>
+    /// Deletes everything person-related: face boxes found by the detector and every person label with its assignments. Albums are kept.
+    /// False when the data was erased but could not be wiped from disk as well (the database is in use, disk full, an old copy cannot be deleted).
+    /// </summary>
+    public bool ClearPeopleData()
     {
-        lock (_wLock)
-        {
-            using var tx = _w.BeginTransaction();
-            Database.Exec(_w, "DELETE FROM features WHERE kind='photo-faces' OR kind='photo-people'; DELETE FROM collections WHERE kind='person';", tx);
-            tx.Commit();
-        }
-        ClearAllPeople();
-        // the erased rows (paths, names, face data) must not linger in free pages or the write-ahead log
-        lock (_wLock) { try { Database.Exec(_w, "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;"); } catch { } }
-        _db.DeletePeopleBackup();       // the pre-update safety copy still holds the erased rows
+        EnsurePeopleSchema();       // may make the v5-people safety copy, so before anything is deleted
+        bool wiped;
+        lock (_wLock)               // the erased rows (paths, names, face data) must not linger in free pages or the write-ahead log
+            wiped = DeleteAndWipe(() =>
+            {
+                using (var tx = _w.BeginTransaction())
+                {
+                    Database.Exec(_w, "DELETE FROM features WHERE kind='photo-faces' OR kind='photo-people'; DELETE FROM collections WHERE kind='person';", tx);
+                    tx.Commit();
+                }
+                ClearAllPeople();
+            });
+        return _db.DeleteOldCopies() && wiped;       // the old safety and set-aside copies still hold the erased rows
     }
 
     /// <summary>Removes all stored AI results of the given feature kinds (e.g. when a model is removed).</summary>
