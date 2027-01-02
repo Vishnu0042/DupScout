@@ -9,6 +9,7 @@ namespace DupScout.App.Quarantine;
 public sealed record RestoreRow(string Name, string Target, string Note, string BadgeText, Severity BadgeKind, string Automation)
 {
     public bool HasNote => Note.Length > 0;
+    public override string ToString() => Automation;
 }
 
 /// <summary>

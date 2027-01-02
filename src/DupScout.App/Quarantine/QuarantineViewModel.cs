@@ -19,6 +19,7 @@ public sealed partial class BatchRow : ObservableObject
     public QuarantineOp Op { get; }
     public BatchRow(QuarantineOp op) { Op = op; Title = ReviewLogic.BatchTitle(op.Label, op.Id); DateText = UiFormat.Date(op.CreatedUtc); }
     public long Id => Op.Id;
+    public override string ToString() => $"{Title}, {Subtitle}, {Waiting}";
     public string Title { get; }
     public string DateText { get; }
     [ObservableProperty] private int _inFolder;
@@ -67,6 +68,7 @@ public sealed class ItemRow
     };
     public bool HasDetail => Detail.Length > 0;
     public string Automation => $"{Name}, {SizeText}, {StateText}, from {OriginalFolder}";
+    public override string ToString() => Automation;        // what a screen reader calls the list row
 }
 
 internal sealed class ItemComparer : IComparer
