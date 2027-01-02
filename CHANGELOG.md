@@ -2,6 +2,27 @@
 
 Versions before 5.3.0 were released privately; dates are those of the release builds.
 
+## 5.3.2
+
+Closes most of what 5.3.1 left open from its security review.
+
+### Security and data safety
+* A file moved to another drive is removed only through the same open handle that checked it, and only if it is still the very file that was copied.
+* A file that was changed in the review folder is no longer put back without asking.
+* A saved duplicate group or reference search keeps the size, time and fingerprint it saw, so a later search can no longer refresh what you are about to act on.
+* Cached picture, video, audio and document analysis is reused only while the file's NTFS change time is unchanged, so an edit with the old date put back is noticed.
+* *Sort files* no longer follows a folder that was turned into a link after the folder was listed.
+* Reading a PDF stops waiting at the time limit even when a single page never finishes. (The abandoned read keeps running at low priority until it ends or you close the app.)
+* Extra NTFS information of a file (NTFS streams) now travels with it to another drive. Permissions are those of the destination folder, as with a copy in Explorer.
+
+### Changed
+* The first scan after updating checks each cached picture, video, audio and document against the file once.
+* On FAT and exFAT drives, which record no change time, exact-duplicate candidates are hashed again on every scan, so rescans of such drives take longer.
+* Restoring a file that was changed in the review folder now asks first.
+
+### Fixed
+* Screen readers read the file or batch in the review folder list instead of an internal type name.
+
 ## 5.3.1
 
 A security and bug-fix release. Everyone on 5.3.0 should update.

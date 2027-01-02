@@ -62,10 +62,10 @@ Download from the [release page](https://github.com/Vishnu0042/DupScout/releases
 
 | Package | Use it when |
 |---|---|
-| [DupScout-5.3.1-setup.exe](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.1/DupScout-5.3.1-setup.exe) | You want Start menu entries and an uninstaller. Installs for your user only, no administrator rights. |
-| [DupScout-5.3.1-win-x64-portable.zip](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.1/DupScout-5.3.1-win-x64-portable.zip) | You want to run it from a folder or a USB drive. Its database and settings stay in `data\` next to the program. |
+| [DupScout-5.3.2-setup.exe](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.2/DupScout-5.3.2-setup.exe) | You want Start menu entries and an uninstaller. Installs for your user only, no administrator rights. |
+| [DupScout-5.3.2-win-x64-portable.zip](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.2/DupScout-5.3.2-win-x64-portable.zip) | You want to run it from a folder or a USB drive. Its database and settings stay in `data\` next to the program. |
 
-* **Check the download** against [SHA256SUMS-5.3.1.txt](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.1/SHA256SUMS-5.3.1.txt): `Get-FileHash .\DupScout-5.3.1-setup.exe`.
+* **Check the download** against [SHA256SUMS-5.3.2.txt](https://github.com/Vishnu0042/DupScout/releases/download/v5.3.2/SHA256SUMS-5.3.2.txt): `Get-FileHash .\DupScout-5.3.2-setup.exe`.
 * The files are **not code-signed**, so Windows SmartScreen may warn: *More info*, then *Run anyway*.
 * **Installer:** run it, accept the terms for the Microsoft and Intel components, optionally add a desktop shortcut.
 * **Portable:** extract the whole ZIP, then run `DupScout.exe`.

@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <Version>5.3.1</Version>
+    <Version>5.3.2</Version>
     <Company>DupScout</Company>
     <Product>DupScout</Product>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
