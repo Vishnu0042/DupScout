@@ -17,7 +17,8 @@ Closes most of what 5.3.1 left open from its security review.
 
 ### Changed
 * The first scan after updating checks cached analysis against each file; files whose change time has moved since are analysed again.
-* On FAT and exFAT drives, which record no change time, exact-duplicate candidates are hashed again on every scan, so rescans of such drives take longer.
+* On FAT and exFAT drives, which record no change time, rescans take longer: exact-duplicate candidates are hashed again on every scan, and every cached picture, video, audio file and document has its quick fingerprint read again, one file at a time, before progress is shown.
+* At most four PDFs are read at once. If four of them never finish, later PDFs are skipped until DupScout is restarted.
 * Restoring a file that was changed in the review folder now asks first.
 
 ### Fixed
