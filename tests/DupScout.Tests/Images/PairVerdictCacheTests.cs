@@ -302,7 +302,7 @@ public class PairVerdictCacheTests(Xunit.Abstractions.ITestOutputHelper output)
     [Fact]
     public async Task A_cancelled_verification_keeps_only_complete_verdicts_and_the_next_scan_equals_a_cold_scan()
     {
-        using var e = new TestEnv(); Library(e, 12);
+        using var e = new TestEnv(); Library(e, 40);
         var log = new CaptureLog(); var engine = Engine(e, log);
         using var cts = new CancellationTokenSource();
         var sink = new Sink { OnReport = p => { if (p.PhaseTitle == "Verifying candidate matches" && p.PhaseFraction > 0.05) cts.Cancel(); } };
