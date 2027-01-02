@@ -117,12 +117,15 @@ public sealed class Database
     {
         AddColumn(c, "files", "chg");
         AddColumn(c, "features", "chg");        // 5.3.2: the change time the analysed content had
+        // 5.3.2: what a saved result saw. The files rows are shared and a later search overwrites them; a removal must be checked against the result being acted on
+        foreach (var table in new[] { "group_members", "ref_matches" }) { AddColumn(c, table, "size"); AddColumn(c, table, "mtime"); AddColumn(c, table, "sha256", "TEXT"); }
+        AddColumn(c, "ref_searches", "ref_mtime");
     }
 
-    private static void AddColumn(SqliteConnection c, string table, string column)
+    private static void AddColumn(SqliteConnection c, string table, string column, string type = "INTEGER")
     {
         if (HasColumn(c, table, column, null)) return;
-        try { Exec(c, $"ALTER TABLE {table} ADD COLUMN {column} INTEGER"); }
+        try { Exec(c, $"ALTER TABLE {table} ADD COLUMN {column} {type}"); }
         catch (SqliteException ex) when (ex.Message.Contains("duplicate column", StringComparison.OrdinalIgnoreCase)) { }
     }
 

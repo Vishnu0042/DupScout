@@ -414,7 +414,7 @@ RETURNING id, quick, sha256, vol, fidx, width, height, dur_ms, format, info, chg
             g.CommandText = "INSERT INTO groups(scan_id,kind,category,summary,needs_review,reclaimable,member_count,sort_name,max_size,best_score) VALUES(@s,@k,@c,@sum,@nr,@rec,@n,@name,@max,@best); SELECT last_insert_rowid();";
             using var m = _w.CreateCommand();
             m.Transaction = tx;
-            m.CommandText = "INSERT OR IGNORE INTO group_members(group_id,file_id,score,relation,method,keeper,reason) VALUES(@g,@f,@sc,@rel,@me,@kp,@rs)";
+            m.CommandText = "INSERT OR IGNORE INTO group_members(group_id,file_id,score,relation,method,keeper,reason,size,mtime,sha256) VALUES(@g,@f,@sc,@rel,@me,@kp,@rs,@sz,@mt,@sha)";
             foreach (var grp in groups)
             {
                 g.Parameters.Clear();
@@ -430,6 +430,7 @@ RETURNING id, quick, sha256, vol, fidx, width, height, dur_ms, format, info, chg
                 {
                     m.Parameters.Clear();
                     m.Parameters.AddWithValue("@g", grp.Id); m.Parameters.AddWithValue("@f", mem.File.Id);
+                    m.Parameters.AddWithValue("@sz", mem.File.Size); m.Parameters.AddWithValue("@mt", mem.File.ModifiedUtc.Ticks); m.Parameters.AddWithValue("@sha", (object?)mem.File.Sha256 ?? DBNull.Value);
                     m.Parameters.AddWithValue("@sc", (object?)mem.Score ?? DBNull.Value); m.Parameters.AddWithValue("@rel", mem.Relation);
                     m.Parameters.AddWithValue("@me", mem.Method); m.Parameters.AddWithValue("@kp", mem.IsSuggestedKeeper ? 1 : 0);
                     m.Parameters.AddWithValue("@rs", (object?)mem.KeeperReason ?? DBNull.Value);
@@ -499,7 +500,7 @@ RETURNING id, quick, sha256, vol, fidx, width, height, dur_ms, format, info, chg
         if (g == null) return null;
         using var mc = c.CreateCommand();
         mc.CommandText = @"SELECT f.id,f.path,f.size,f.ext,f.ctime,f.mtime,f.attrs,f.category,f.vol,f.fidx,f.quick,f.sha256,f.width,f.height,f.dur_ms,f.format,f.info,
-                                  gm.score,gm.relation,gm.method,gm.keeper,gm.reason
+                                  gm.score,gm.relation,gm.method,gm.keeper,gm.reason,gm.size,gm.mtime,gm.sha256
                            FROM group_members gm JOIN files f ON f.id=gm.file_id WHERE gm.group_id=@g ORDER BY gm.keeper DESC, f.path";
         mc.Parameters.AddWithValue("@g", groupId);
         using var mr = mc.ExecuteReader();
@@ -513,6 +514,7 @@ RETURNING id, quick, sha256, vol, fidx, width, height, dur_ms, format, info, chg
                 VolumeSerial = mr.IsDBNull(8) ? 0 : (ulong)mr.GetInt64(8), FileIndex = mr.IsDBNull(9) ? 0 : (ulong)mr.GetInt64(9),
                 QuickHash = mr.IsDBNull(10) ? null : mr.GetString(10), Sha256 = mr.IsDBNull(11) ? null : mr.GetString(11), Meta = ReadMeta(mr, 12)
             };
+            AsSaved(f, mr, 22);
             g.Members.Add(new GroupMember
             {
                 File = f, Score = mr.IsDBNull(17) ? null : mr.GetDouble(17), Relation = mr.IsDBNull(18) ? "" : mr.GetString(18),
@@ -520,6 +522,15 @@ RETURNING id, quick, sha256, vol, fidx, width, height, dur_ms, format, info, chg
             });
         }
         return g;
+    }
+
+    /// <summary>Puts back what the saved result saw (size, time, SHA-256; a missing SHA-256 stays missing). Rows saved before 5.3.2 have no copy and keep the current values.</summary>
+    private static void AsSaved(FileRecord f, SqliteDataReader r, int o)
+    {
+        if (r.IsDBNull(o)) return;
+        f.Size = r.GetInt64(o);
+        f.ModifiedUtc = new DateTime(r.IsDBNull(o + 1) ? 0 : r.GetInt64(o + 1), DateTimeKind.Utc);
+        f.Sha256 = r.IsDBNull(o + 2) ? null : r.GetString(o + 2);
     }
 
     // ---------- dashboard ----------

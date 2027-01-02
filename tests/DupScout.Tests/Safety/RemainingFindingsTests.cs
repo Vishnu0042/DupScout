@@ -3,6 +3,7 @@ using DupScout.Core.Infrastructure;
 using DupScout.Core.Models;
 using DupScout.Core.Quarantine;
 using DupScout.Core.Scanning;
+using DupScout.Core.Search;
 using DupScout.Tests.Engine;
 using Xunit;
 
@@ -133,5 +134,47 @@ public sealed class RemainingFindingsTests
         Assert.Equal(2, a.Extracted);
         await Run(e, a, Index(e, path));
         Assert.Equal(2, a.Extracted);
+    }
+
+    // ---------------- F75 / F98: a saved result keeps what the scan saw ----------------
+    private static void Rewrite(TestEnv e, string path, byte[] data)
+    {
+        File.WriteAllBytes(path, data);
+        var f = Index(e, path);                 // a later reference search shares the file rows and overwrites them
+        f.Sha256 = Hasher.Sha256Simple(path); f.QuickHash = Hasher.QuickHash(path, f.Size).Quick;
+        e.Store.SaveHashes(new[] { f });
+    }
+
+    [Fact]
+    public async Task A_saved_group_is_not_refreshed_by_a_later_search()
+    {
+        using var e = new TestEnv();
+        e.Write("g/a.bin", TestEnv.Bytes(1, 5000)); var b = Path.GetFullPath(e.Write("g/b.bin", TestEnv.Bytes(1, 5000)));
+        var (_, groups) = await e.Scan();
+        var before = Assert.Single(groups).Members.Single(m => m.File.Path == b).File;
+        Rewrite(e, b, TestEnv.Bytes(2, 7000));
+        var after = e.Store.LoadGroup(Assert.Single(groups).Id)!.Members.Single(m => m.File.Path == b).File;
+        Assert.Equal(before.Size, after.Size);
+        Assert.Equal(before.ModifiedUtc, after.ModifiedUtc);
+        Assert.Equal(before.Sha256, after.Sha256);
+    }
+
+    [Fact]
+    public void A_reopened_search_shows_what_it_found_then()
+    {
+        using var e = new TestEnv();
+        var refPath = e.Write("r/ref.bin", TestEnv.Bytes(1, 5000)); var match = e.Write("r/copy.bin", TestEnv.Bytes(1, 5000));
+        var reference = Index(e, refPath); var found = Index(e, match);
+        found.Sha256 = Hasher.Sha256Simple(match);
+        var id = e.Store.BeginRefSearch(new ReferenceSearchOptions { ReferencePath = refPath, Roots = { e.Files } }, reference, FileCategory.Other);
+        e.Store.FinishRefSearch(id, "Completed", new RefSearchStats(0, 0, 0, 0, 0, 0, TimeSpan.Zero, 0), Array.Empty<string>(),
+            new[] { new RefMatch(found, MatchClass.ExactBinary, "same bytes", "SHA-256", null, "", "") });
+        var size = found.Size; var time = found.ModifiedUtc; var sha = found.Sha256; var refTime = reference.ModifiedUtc;
+        Rewrite(e, match, TestEnv.Bytes(2, 7000));
+        File.SetLastWriteTimeUtc(refPath, refTime.AddHours(1));
+        var back = e.Store.LoadRefSearch(id)!;
+        var f = Assert.Single(back.Matches).File;
+        Assert.Equal((size, time, sha), (f.Size, f.ModifiedUtc, f.Sha256));
+        Assert.Equal(refTime, back.Reference.ModifiedUtc);
     }
 }
