@@ -212,7 +212,7 @@ public sealed partial class QuarantineService
     }
 
     /// <summary>A folder or file link on the way from <paramref name="root"/> down to <paramref name="full"/> (the root itself may be one: the user chose it).</summary>
-    private static bool ThroughLink(string full, string root)
+    internal static bool ThroughLink(string full, string root)
     {
         var cur = root.TrimEnd('\\') + "\\";
         var parts = full[cur.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries);

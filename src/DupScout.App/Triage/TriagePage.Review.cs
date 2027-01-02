@@ -181,6 +181,7 @@ public partial class TriagePage
         try
         {
             var preload = _preload is { } p && p.Id == item.Id && p.Size == item.Size && p.Modified == item.ModifiedUtc ? p.Task : null;
+            if (_session?.ReachedThroughLink(item) == true) { PreviewHost.Child = Centered("A folder on the way to this file is now a link to another place, so it is not shown."); _armed = true; return; }
             var view = await Previews.LoadAsync(item.Path, preload, ct);
             if (ct.IsCancellationRequested) { view.Release(); return; }
             _view = view;
@@ -202,7 +203,7 @@ public partial class TriagePage
     /// <summary>Pictures are what people rush through: the next one is decoded while this one is looked at.</summary>
     private void PreloadNext(TriageItem current)
     {
-        if (_session == null || NextPending(current) is not { } next || !Previews.IsImage(next.Path)) { _preload = null; return; }
+        if (_session == null || NextPending(current) is not { } next || !Previews.IsImage(next.Path) || _session.ReachedThroughLink(next)) { _preload = null; return; }
         _preload = (next.Id, next.Size, next.ModifiedUtc, Task.Run(() => ImagePreview.Decode(next.Path)));
     }
 

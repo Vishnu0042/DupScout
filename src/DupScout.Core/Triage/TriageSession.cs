@@ -253,12 +253,29 @@ public sealed class TriageSession : IDisposable
 
     private static FileStamp? TryStamp(string path) { try { return QuarantineService.Stamp(path); } catch { return null; } }
 
+    /// <summary>
+    /// True when a folder between the source folder and the file (or the file itself) is a link now. Listing never goes through links, so one appeared afterwards, and following it
+    /// would preview or move a file from somewhere else.
+    /// </summary>
+    private const string LinkNote = "A folder on the way to it is now a link to another place, so it is not followed.";
+    public bool ReachedThroughLink(TriageItem item)
+    {
+        try
+        {
+            var root = System.IO.Path.GetFullPath(Source).TrimEnd('\\') + "\\";
+            var full = System.IO.Path.GetFullPath(item.Path);
+            return full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && QuarantineService.ThroughLink(full, root);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }   // unreadable: the move itself will say why
+    }
+
     private void RunMove(TriageMove move, TriageItem item)
     {
         lock (_gate) { if (move.State != MoveState.Queued) return; }
         if (_stop.IsCancellationRequested) { lock (_gate) { move.State = MoveState.Cancelled; item.State = ItemState.Pending; } return; }
         try
         {
+            if (ReachedThroughLink(item)) { Settle(move, MoveState.Cancelled, item, ItemState.Attention, LinkNote); return; }
             var info = new FileInfo(move.Source);
             if (!info.Exists) { Settle(move, MoveState.Cancelled, item, ItemState.Missing, "It is no longer there."); return; }
             if (info.Length != item.Size || (info.LastWriteTimeUtc - item.ModifiedUtc).Duration() > TimeSpan.FromSeconds(2))
@@ -450,9 +467,11 @@ public sealed class TriageSession : IDisposable
                 else added.Add(new TriageItem { Path = f.Path, Relative = System.IO.Path.GetRelativePath(Source, f.Path), Category = f.Category, Size = f.Size, ModifiedUtc = f.ModifiedUtc, State = ItemState.Pending });
             }
             // (an item that needs attention keeps its explanation: recovery may have put it there precisely because the file is gone)
-            foreach (var item in byPath.Values.Where(i => !seen.Contains(i) && i.State is ItemState.Pending or ItemState.Skipped && !File.Exists(i.Path)))
+            foreach (var item in byPath.Values.Where(i => !seen.Contains(i) && i.State is ItemState.Pending or ItemState.Skipped))
             {
-                item.State = ItemState.Missing; item.Note = "It is no longer there."; changed.Add(item);
+                bool linked = ReachedThroughLink(item);             // asked first: looking for the file would already follow the link
+                if (!linked && File.Exists(item.Path)) continue;
+                item.State = ItemState.Missing; item.Note = linked ? LinkNote : "It is no longer there."; changed.Add(item);
             }
             added.Sort((x, y) => StrCmpLogicalW(x.Relative, y.Relative));
             changed.AddRange(added);
