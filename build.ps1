@@ -28,15 +28,19 @@ if ($existing.Count -gt 0) {
     throw "Refusing to build ${version}: dist\ already holds $($existing -join ', '). Bump <Version> in Directory.Build.props, or delete those files first if (and only if) that version was never released."
 }
 
-dotnet restore
-dotnet build -c $Configuration --no-restore
-if (-not $SkipTests) { dotnet test tests/DupScout.Tests -c $Configuration --no-build }
+# a failed dotnet step does not stop PowerShell by itself: without this a broken publish was packaged anyway
+function Stop-OnFailure($step) { if ($LASTEXITCODE -ne 0) { throw "$step failed (exit $LASTEXITCODE); nothing further was built." } }
+
+dotnet restore; Stop-OnFailure 'restore'
+dotnet build -c $Configuration --no-restore; Stop-OnFailure 'build'
+if (-not $SkipTests) { dotnet test tests/DupScout.Tests -c $Configuration --no-build; Stop-OnFailure 'tests' }
 
 function Publish([string]$rid) {
     $out = Join-Path $root "dist\publish-$rid"
     if (Test-Path $out) { Remove-Item $out -Recurse -Force }
     dotnet publish src/DupScout.App -c $Configuration -r $rid --self-contained true -o $out `
         -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false | Out-Host
+    Stop-OnFailure "publish $rid"
     # licences and docs travel with the app. No -ErrorAction SilentlyContinue: a package without its notices must not be built.
     # The whole docs folder, so that the packaged README's links resolve (the app's own model description also names docs\V5_PEOPLE_REPORT.md).
     Copy-Item README.md, CHANGELOG.md, THIRD-PARTY-NOTICES.md, TECHNICAL_DECISIONS.md $out

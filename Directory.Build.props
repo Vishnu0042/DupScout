@@ -6,9 +6,6 @@
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <Version>5.3.1</Version>
-    <!-- The .NET runtime shipped inside the app. Raise it when Microsoft releases a security patch: the SDK alone picks the patch it was built with.
-         Only for the self-contained publish, so that building and testing do not require that patch to be installed. -->
-    <RuntimeFrameworkVersion Condition="'$(SelfContained)' == 'true'">10.0.16</RuntimeFrameworkVersion>
     <Company>DupScout</Company>
     <Product>DupScout</Product>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>

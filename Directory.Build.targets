@@ -1,0 +1,8 @@
+<Project>
+  <!-- The .NET runtime shipped inside the app. Raise it when Microsoft releases a security patch: the SDK alone picks the patch it was built with.
+       Only for the self-contained publish, so that building and testing do not require that patch to be installed. Named per framework: the
+       RuntimeFrameworkVersion property would also apply to the Windows SDK pack, which has no such version, and the restore would fail. -->
+  <ItemGroup Condition="'$(SelfContained)' == 'true'">
+    <KnownFrameworkReference Update="Microsoft.NETCore.App;Microsoft.WindowsDesktop.App;Microsoft.WindowsDesktop.App.WPF;Microsoft.WindowsDesktop.App.WindowsForms" LatestRuntimeFrameworkVersion="10.0.16" />
+  </ItemGroup>
+</Project>
