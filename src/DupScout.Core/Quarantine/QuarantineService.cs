@@ -37,6 +37,8 @@ public sealed record QuarantineOp(long Id, DateTime CreatedUtc, string Kind, str
 public sealed record OpResult(long OpId, int Succeeded, int Failed, IReadOnlyList<string> Messages, IReadOnlyList<FileOutcome>? Outcomes = null)
 {
     public IReadOnlyList<FileOutcome> Files => Outcomes ?? Array.Empty<FileOutcome>();
+    /// <summary>Restore only: items left in the review folder because they were changed there. Restoring them again with acceptChanged puts the changed file back.</summary>
+    public IReadOnlyList<long> Changed { get; init; } = Array.Empty<long>();
 }
 
 /// <summary>Where a quarantined file would be restored to and whether anything is in the way.</summary>
@@ -599,12 +601,12 @@ public sealed partial class QuarantineService
         return dir != null && ProtectedPaths.RealPath(dir) is { } real ? ProtectedPaths.RemovalBlockReason(System.IO.Path.Combine(real, rest), new[] { _root }) : null;
     }
 
-    public OpResult Restore(long opId, IReadOnlyCollection<long>? onlyItemIds = null, CancellationToken ct = default, string? alternateFolder = null)
+    public OpResult Restore(long opId, IReadOnlyCollection<long>? onlyItemIds = null, CancellationToken ct = default, string? alternateFolder = null, bool acceptChanged = false)
     {
-        lock (_opLock) { using (EnterOperation()) { Interlocked.Increment(ref _running); try { return RestoreCore(opId, onlyItemIds, ct, alternateFolder); } finally { Interlocked.Decrement(ref _running); } } }
+        lock (_opLock) { using (EnterOperation()) { Interlocked.Increment(ref _running); try { return RestoreCore(opId, onlyItemIds, ct, alternateFolder, acceptChanged); } finally { Interlocked.Decrement(ref _running); } } }
     }
 
-    private OpResult RestoreCore(long opId, IReadOnlyCollection<long>? onlyItemIds, CancellationToken ct, string? alternateFolder)
+    private OpResult RestoreCore(long opId, IReadOnlyCollection<long>? onlyItemIds, CancellationToken ct, string? alternateFolder, bool acceptChanged)
     {
         var items = GetItems(opId).Where(i => i.State == "Moved" && (onlyItemIds == null || onlyItemIds.Contains(i.Id))).ToList();
         if (items.Count == 0) return new OpResult(0, 0, 0, Array.Empty<string>());        // already restored (or nothing selected): no journal entry for a restore that did nothing
@@ -612,7 +614,7 @@ public sealed partial class QuarantineService
         var read = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         var swept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long restoreOp = InsertOp("Restore", $"Restore of operation {opId}", "Running", opId);
-        int ok = 0, fail = 0; var msgs = new List<string>(); var outcomes = new List<FileOutcome>();
+        int ok = 0, fail = 0; var msgs = new List<string>(); var outcomes = new List<FileOutcome>(); var changed = new List<long>();
         foreach (var it in items)
         {
             if (ct.IsCancellationRequested) break;
@@ -635,16 +637,25 @@ public sealed partial class QuarantineService
                 var realWanted = ResolveLinks(System.IO.Path.GetFullPath(wanted));
                 if (!string.Equals(realWanted, System.IO.Path.GetFullPath(wanted), StringComparison.OrdinalIgnoreCase) && ProtectedPaths.RemovalBlockReason(realWanted, new[] { _root }) is { } linkWhy)
                     throw new UnauthorizedAccessException("A folder link on the restore path leads into a protected place: " + linkWhy);
+                // The journal hash tells whether the file was edited in the review folder (in Explorer, by another program, by someone else with access to it).
+                // It is then not put at the old place unasked: the caller asks, and repeats with acceptChanged.
+                var held = IdentityOf(it.QuarantinePath);
+                var current = Hasher.Sha256Simple(it.QuarantinePath, ct);
+                bool edited = it.Sha256 != null && !string.Equals(current, it.Sha256, StringComparison.OrdinalIgnoreCase);
+                if (edited && !acceptChanged)
+                {
+                    const string headline = "Left in the review folder: it was changed there";
+                    changed.Add(it.Id); fail++;
+                    SetItem(it.Id, "RestoreFailed", headline, null, keepState: "Moved");
+                    msgs.Add($"{it.OriginalPath}: {headline}");
+                    outcomes.Add(new FileOutcome(it.OriginalPath, null, OutcomeKind.Failed, headline, "Look at the file in the review folder, then restore it again if the changed version is the one you want."));
+                    continue;
+                }
                 var target = UniqueRestorePath(wanted);
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(target)!);
                 if (System.IO.Path.GetDirectoryName(target) is { } folder && ProtectedPaths.IsOtherComputer(folder) && swept.Add(folder)) SettleRestoreTemps(folder);
                 bool same = string.Equals(System.IO.Path.GetPathRoot(it.QuarantinePath), System.IO.Path.GetPathRoot(target), StringComparison.OrdinalIgnoreCase) && SameRealVolume(it.QuarantinePath, target);
                 var mtime = File.GetLastWriteTimeUtc(it.QuarantinePath); var ctime = File.GetCreationTimeUtc(it.QuarantinePath); var attrs = File.GetAttributes(it.QuarantinePath);
-                // What is in the review folder NOW is what gets restored: the file may have been edited there in Explorer (rotated, renamed content, ...).
-                // The journal hash only tells us whether that happened, so the user can be told; it never blocks the restore, and nothing is lost either way.
-                var held = IdentityOf(it.QuarantinePath);
-                var current = Hasher.Sha256Simple(it.QuarantinePath, ct);
-                bool edited = it.Sha256 != null && !string.Equals(current, it.Sha256, StringComparison.OrdinalIgnoreCase);
                 string? leftover = null;
                 if (!same && (attrs & FileAttributes.Encrypted) != 0)
                     throw new UnauthorizedAccessException("It is encrypted, and a copy on another drive would not be. Restore it to the drive the review folder is on.");
@@ -690,7 +701,7 @@ public sealed partial class QuarantineService
         SetOpState(restoreOp, fail == 0 ? "Completed" : ok == 0 ? "Failed" : "Partial");
         var manifestPath = GetOpManifest(opId);
         if (manifestPath != null && IsOurRecord(manifestPath, opRoot)) WriteManifest(opId, null, manifestPath);
-        return new OpResult(restoreOp, ok, fail, msgs, outcomes);
+        return new OpResult(restoreOp, ok, fail, msgs, outcomes) { Changed = changed };
     }
 
     /// <summary>

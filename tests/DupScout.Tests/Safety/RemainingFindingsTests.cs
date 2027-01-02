@@ -177,4 +177,25 @@ public sealed class RemainingFindingsTests
         Assert.Equal((size, time, sha), (f.Size, f.ModifiedUtc, f.Sha256));
         Assert.Equal(refTime, back.Reference.ModifiedUtc);
     }
+
+    // ---------------- F61: a file changed in the review folder is not put back without being asked ----------------
+    [Fact]
+    public void A_file_changed_in_the_review_folder_is_put_back_only_after_a_yes()
+    {
+        using var e = new TestEnv();
+        var src = e.Write("a/x.bin", TestEnv.Bytes(6, 1000));
+        var moved = e.Quarantine.Execute(CrossPlan(e, src));
+        var item = Assert.Single(e.Quarantine.GetItems(moved.OpId));
+        File.WriteAllText(item.QuarantinePath, "something else");
+
+        var first = e.Quarantine.Restore(moved.OpId);
+        Assert.Equal(0, first.Succeeded);
+        Assert.Equal(item.Id, Assert.Single(first.Changed));
+        Assert.False(File.Exists(src));
+        Assert.True(File.Exists(item.QuarantinePath));
+
+        var second = e.Quarantine.Restore(moved.OpId, first.Changed, acceptChanged: true);
+        Assert.Equal(1, second.Succeeded);
+        Assert.Equal("something else", File.ReadAllText(src));
+    }
 }

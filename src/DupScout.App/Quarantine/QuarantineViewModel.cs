@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using DupScout.App.Controls;
 using DupScout.App.Quarantine.Logic;
 using DupScout.App.Results.Logic;
+using DupScout.App.Services;
 using DupScout.Core.Analysis;
 using DupScout.Core.Models;
 using DupScout.Core.Quarantine;
@@ -237,7 +238,8 @@ public sealed partial class QuarantineViewModel : ObservableObject
         IsBusy = true; BusyText = "Putting files back and verifying them...";
         try
         {
-            var results = await Task.Run(() => items.GroupBy(i => i.OpId).Select(g => svc.Restore(g.Key, g.Select(i => i.Id).ToList(), default, alternateFolder)).ToList());
+            var results = new List<OpResult>();
+            foreach (var g in items.GroupBy(i => i.OpId)) results.Add(await Dialogs.RestoreAsking(svc, g.Key, g.Select(i => i.Id).ToList(), alternateFolder));
             int ok = results.Sum(r => r.Succeeded), fail = results.Sum(r => r.Failed);
             var problems = results.SelectMany(r => r.Files).Where(f => f.Kind != OutcomeKind.Moved).ToList();
             // a file edited in the review folder is put back as it is now: say so, not that it matched the original

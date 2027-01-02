@@ -233,7 +233,7 @@ public class QuarantineAuditTests
         var res = e.Quarantine.Execute(e.Quarantine.Plan("t", new[] { (a, GroupKind.Exact) }));
         var q = Assert.Single(e.Quarantine.GetItems(res.OpId)).QuarantinePath;
         File.WriteAllText(q, "I edited this in Explorer");
-        var rr = e.Quarantine.Restore(res.OpId);
+        var rr = e.Quarantine.Restore(res.OpId, acceptChanged: true);             // the user was asked and said yes
         Assert.True(rr.Succeeded == 1, QuarantineDiag.Explain(e.Quarantine, rr, "restore"));
         Assert.Equal("I edited this in Explorer", File.ReadAllText(a));            // the user's edit is not lost and not blocked
         Assert.Contains("changed", Assert.Single(rr.Files).Headline);

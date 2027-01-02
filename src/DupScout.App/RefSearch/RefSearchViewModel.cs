@@ -704,7 +704,7 @@ public sealed partial class RefSearchViewModel : ObservableObject
         IsBusy = true; BusyText = "Restoring files...";
         try
         {
-            var r = await Task.Run(() => svc.Restore(op));
+            var r = await DupScout.App.Services.Dialogs.RestoreAsking(svc, op);
             ShowToast(r.Failed == 0 ? $"Restored {r.Succeeded} file{(r.Succeeded == 1 ? "" : "s")} to their original locations."
                 : $"Restored {r.Succeeded}, could not restore {r.Failed}: {string.Join("; ", r.Messages.Take(2))}", r.Failed > 0);
             foreach (var row in Rows) row.Exists = File.Exists(row.FullPath);

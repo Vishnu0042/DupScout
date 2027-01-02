@@ -57,7 +57,7 @@ public static class ResultsActions
         if (svc == null) return (0, 0, "The review folder service is not available.");
         try
         {
-            var r = await Task.Run(() => svc.Restore(opId));
+            var r = await DupScout.App.Services.Dialogs.RestoreAsking(svc, opId);
             return (r.Succeeded, r.Failed, r.Messages.FirstOrDefault());
         }
         catch (Exception ex) { return (0, 0, ex.Message); }
