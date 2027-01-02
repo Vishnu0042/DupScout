@@ -474,18 +474,55 @@ public sealed partial class QuarantineService
             d.Flush(true);
         }
         catch { if (created) RemoveOwn(tmp); throw; }
-        KeepDownloadMark(src, tmp);
+        KeepStreams(src, tmp);
     }
 
-    /// <summary>A copy is a new file: without this, Windows would no longer warn that the content came from the internet. A drive that cannot hold the mark (FAT, some servers) is logged, not refused.</summary>
-    private void KeepDownloadMark(string from, string to)
+    /// <summary>
+    /// A copy is a new file: Windows keeps more than the content in NTFS streams, among them the mark that says a file came from the internet. Each is copied over.
+    /// A drive that cannot hold them (FAT, some servers) is logged, not refused. (Permissions are those of the folder the copy is written to, as with a copy in Explorer.)
+    /// </summary>
+    private void KeepStreams(string from, string to)
     {
-        byte[] mark;
-        try { mark = File.ReadAllBytes(from + ":Zone.Identifier"); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { return; }
-        try { File.WriteAllBytes(to + ":Zone.Identifier", mark); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { _log.Warn("The downloaded-from-internet mark could not be kept on " + to + ": " + ex.Message); }
+        foreach (var name in ExtraStreams(from))
+        {
+            try
+            {
+                using var s = new FileStream(from + name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var d = new FileStream(to + name, FileMode.Create, FileAccess.Write, FileShare.None);
+                s.CopyTo(d);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                _log.Warn($"Extra information of the file ({name}{(name.StartsWith(":Zone.Identifier", StringComparison.OrdinalIgnoreCase) ? ", the downloaded-from-internet mark" : "")}) could not be kept on {to}: {ex.Message}");
+            }
+        }
     }
+
+    /// <summary>Names of the streams a file has besides its content, as ":name:$DATA".</summary>
+    private static List<string> ExtraStreams(string path)
+    {
+        var names = new List<string>();
+        var full = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path : path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path.Replace('/', '\\');
+        using var find = FindFirstStreamW(full, 0, out var data, 0);
+        if (find.IsInvalid) return names;           // none, or a file system without streams
+        do if (!string.Equals(data.Name, "::$DATA", StringComparison.OrdinalIgnoreCase)) names.Add(data.Name);
+        while (FindNextStreamW(find, out data));
+        return names;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct FindStreamData { public long Size; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 296)] public string Name; }
+
+    private sealed class FindHandle() : SafeHandleMinusOneIsInvalid(true)
+    {
+        protected override bool ReleaseHandle() => FindClose(handle);
+        [DllImport("kernel32.dll")] private static extern bool FindClose(IntPtr h);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern FindHandle FindFirstStreamW(string name, int level, out FindStreamData data, int flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool FindNextStreamW(FindHandle find, out FindStreamData data);
 
     private const long GuardHashLimit = 64L << 20;
 

@@ -198,4 +198,17 @@ public sealed class RemainingFindingsTests
         Assert.Equal(1, second.Succeeded);
         Assert.Equal("something else", File.ReadAllText(src));
     }
+
+    // ---------------- extra NTFS streams survive the copy to another drive ----------------
+    [Fact]
+    public void A_cross_drive_move_keeps_the_extra_streams_of_a_file()
+    {
+        using var e = new TestEnv();
+        var src = e.Write("a/x.bin", TestEnv.Bytes(6, 3_000_000));
+        File.WriteAllText(src + ":author", "somebody");
+        var res = e.Quarantine.Execute(CrossPlan(e, src));
+        Assert.Equal(1, res.Succeeded);
+        var held = Assert.Single(e.Quarantine.GetItems(res.OpId)).QuarantinePath;
+        Assert.Equal("somebody", File.ReadAllText(held + ":author"));
+    }
 }
