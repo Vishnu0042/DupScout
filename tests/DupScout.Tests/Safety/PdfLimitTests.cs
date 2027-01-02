@@ -46,11 +46,10 @@ public sealed class PdfLimitTests : IDisposable
     }
 
     // ---------------- F68 ----------------
-    [Fact]
-    public void A_page_that_takes_too_long_is_given_up_at_the_deadline()
+    // forms that draw forms: a few kilobytes that keep the parser busy for a long time, inside one page
+    private string SlowPdf(int depth)
     {
-        // forms that draw forms: a few kilobytes that keep the parser busy for millions of steps, inside one page
-        const int depth = 7, fan = 10;
+        const int fan = 10;
         var objects = new List<byte[]>
         {
             Latin("<< /Type /Catalog /Pages 2 0 R >>"), Latin("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
@@ -63,16 +62,26 @@ public sealed class PdfLimitTests : IDisposable
             objects.Add(Stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]" + (leaf ? "" : $" /Resources << /XObject << /F {number + 1} 0 R >> >>"),
                 Latin(leaf ? "q Q q Q q Q q Q" : string.Concat(Enumerable.Repeat("/F Do ", fan)))));
         }
-        var path = Write("slow.pdf", objects);
+        return Write($"slow{depth}.pdf", objects);
+    }
 
+    private static void ExtractWithLimit(string path, TimeSpan limit)
+    {
         var core = typeof(DocumentText).Assembly;
         var sinkType = core.GetType("DupScout.Core.Analysis.Documents.TextSink", true)!;
         var sink = Activator.CreateInstance(sinkType, CancellationToken.None, 10_000, false)!;
-        sinkType.GetProperty("Limit")!.SetValue(sink, TimeSpan.FromMilliseconds(300));
+        sinkType.GetProperty("Limit")!.SetValue(sink, limit);
         var extractor = Activator.CreateInstance(core.GetType("DupScout.Core.Analysis.Documents.PdfExtractor", true)!, true)!;
         using var file = File.OpenRead(path);
+        extractor.GetType().GetMethod("Extract")!.Invoke(extractor, new[] { file, sink });
+    }
+
+    [Fact]
+    public void A_page_that_takes_too_long_is_given_up_at_the_deadline()
+    {
+        var path = SlowPdf(depth: 7);
         var clock = Stopwatch.StartNew();
-        var error = Assert.Throws<TargetInvocationException>(() => extractor.GetType().GetMethod("Extract")!.Invoke(extractor, new[] { file, sink }));
+        var error = Assert.Throws<TargetInvocationException>(() => ExtractWithLimit(path, TimeSpan.FromMilliseconds(300)));
         Assert.IsAssignableFrom<TimeoutException>(error.InnerException);
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(3), $"gave up only after {clock.Elapsed}");
     }
@@ -132,5 +141,17 @@ public sealed class PdfLimitTests : IDisposable
         long allocated = GC.GetTotalAllocatedBytes(true) - before;
         Assert.True(allocated < 450L << 20, $"{place}: {allocated >> 20} MB were allocated reading it");
         Assert.True(got == null || cut || place is "xref stream", $"{place}: the text was reported complete");
+    }
+
+    [Fact]
+    public void Parallel_slow_pages_cannot_leave_more_than_a_few_threads_behind()
+    {
+        var path = SlowPdf(depth: 6);
+        var type = typeof(DocumentText).Assembly.GetType("DupScout.Core.Analysis.Documents.PdfExtractor", true)!;
+        var threads = Enumerable.Range(0, 12).Select(_ => new Thread(() => { try { ExtractWithLimit(path, TimeSpan.FromMilliseconds(300)); } catch (TargetInvocationException) { } })).ToList();
+        threads.ForEach(t => t.Start()); threads.ForEach(t => t.Join());
+        int left = (int)type.GetField("_givenUp", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        for (int i = 0; i < 600 && (int)type.GetField("_givenUp", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)! > 0; i++) Thread.Sleep(100);     // let them finish before other tests read PDFs
+        Assert.InRange(left, 0, 4);
     }
 }

@@ -81,7 +81,8 @@ public sealed class FileEnumerator(ScanOptions options, ILog log)
                     if (hop == 0 && i < parts.Length - 1) continue;
                     var target = i < parts.Length - 1 || isDirectory ? new DirectoryInfo(cur).LinkTarget : new FileInfo(cur).LinkTarget;
                     if (target == null || target.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase)) continue;   // a mounted local volume
-                    next = ProtectedPaths.Full(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(cur)!, target));
+                    // a target like \dir is on the LINK's drive, not on whichever drive the process happens to be on
+                    next = ProtectedPaths.Full(target.StartsWith('\\') && !target.StartsWith(@"\\") ? root + target[1..] : System.IO.Path.Combine(System.IO.Path.GetDirectoryName(cur)!, target));
                     if (i < parts.Length - 1) next = System.IO.Path.Combine(next, System.IO.Path.Combine(parts[(i + 1)..]));
                 }
                 if (next == null) return false;

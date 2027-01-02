@@ -330,6 +330,7 @@ public sealed class TriageSession : IDisposable
     {
         if (move.State != MoveState.Done || move.Target == null || move.Stamp == null) { move.UndoRequested = false; Notice?.Invoke($"{item.Name}: there is nothing to undo, it was not moved."); return; }
         var name = System.IO.Path.GetFileName(move.Source);
+        if (ReachedThroughLink(item)) { move.UndoRequested = false; Notice?.Invoke($"{name} was not moved back. {LinkNote}"); return; }
         switch (QuarantineService.Examine(move.Target, move.Stamp))
         {
             case PathProbe.Unknown:

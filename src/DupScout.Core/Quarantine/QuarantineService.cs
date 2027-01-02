@@ -472,9 +472,10 @@ public sealed partial class QuarantineService
                 ct.ThrowIfCancellationRequested();
             }
             d.Flush(true);
+            d.Dispose();
+            KeepStreams(src, tmp);
         }
         catch { if (created) RemoveOwn(tmp); throw; }
-        KeepStreams(src, tmp);
     }
 
     /// <summary>
@@ -491,7 +492,8 @@ public sealed partial class QuarantineService
                 using var d = new FileStream(to + name, FileMode.Create, FileAccess.Write, FileShare.None);
                 s.CopyTo(d);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            // a full disk or a stream another program holds is a failed copy (the original stays); only a drive that cannot hold streams is passed over
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException or NotSupportedException) && (ex.HResult & 0xFFFF) is not (32 or 33 or 39 or 112))
             {
                 _log.Warn($"Extra information of the file ({name}{(name.StartsWith(":Zone.Identifier", StringComparison.OrdinalIgnoreCase) ? ", the downloaded-from-internet mark" : "")}) could not be kept on {to}: {ex.Message}");
             }

@@ -10,13 +10,13 @@ Closes most of what 5.3.1 left open from its security review.
 * A file moved to another drive is removed only through the same open handle that checked it, and only if it is still the very file that was copied.
 * A file that was changed in the review folder is no longer put back without asking.
 * A saved duplicate group or reference search keeps the size, time and fingerprint it saw, so a later search can no longer refresh what you are about to act on.
-* Cached picture, video, audio and document analysis is reused only while the file's NTFS change time is unchanged, so an edit with the old date put back is noticed.
-* *Sort files* no longer follows a folder that was turned into a link after the folder was listed.
+* Cached picture, video, audio and document analysis is reused only while the file's NTFS change time is unchanged, so an edit with the old date put back is noticed. (An analysis cached by an older version can only be checked against what that version recorded.)
+* *Sort files* no longer follows a folder that was turned into a link after the folder was listed, also not on *Undo*.
 * Reading a PDF stops waiting at the time limit even when a single page never finishes. (The abandoned read keeps running at low priority until it ends or you close the app.)
 * Extra NTFS information of a file (NTFS streams) now travels with it to another drive. Permissions are those of the destination folder, as with a copy in Explorer.
 
 ### Changed
-* The first scan after updating checks each cached picture, video, audio and document against the file once.
+* The first scan after updating checks cached analysis against each file; files whose change time has moved since are analysed again.
 * On FAT and exFAT drives, which record no change time, exact-duplicate candidates are hashed again on every scan, so rescans of such drives take longer.
 * Restoring a file that was changed in the review folder now asks first.
 

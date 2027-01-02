@@ -76,12 +76,13 @@ public sealed class RemainingFindingsTests
     private sealed class ByteReader : IContentAnalyzer
     {
         public const int At = 100_000;      // outside the parts the quick fingerprint samples
+        public int Offset = At;
         public int Extracted;
         public string Kind => "image";
         public int Version => 1;
         public FileCategory Category => FileCategory.Image;
         public bool Supports(string ext) => true;
-        public FeatureResult? Extract(AnalysisInput input, CancellationToken ct) { Extracted++; return new FeatureResult(new[] { File.ReadAllBytes(input.File.Path)[At] }, null!); }
+        public FeatureResult? Extract(AnalysisInput input, CancellationToken ct) { Extracted++; return new FeatureResult(new[] { File.ReadAllBytes(input.File.Path)[Offset] }, null!); }
         public IReadOnlyList<SimilarPair> Match(IReadOnlyList<FeatureItem> items, MatchContext ctx, CancellationToken ct) => Array.Empty<SimilarPair>();
     }
 
@@ -129,7 +130,7 @@ public sealed class RemainingFindingsTests
         var f = Index(e, path);
         await Run(e, a, f);
         // what 5.3.1 left behind: a row without a change time, and a fingerprint in the file row that no longer matches the disk
-        using (var c = e.Db.Open()) { using var cmd = c.CreateCommand(); cmd.CommandText = "UPDATE features SET chg=NULL; UPDATE features SET quick='stale'; UPDATE files SET quick='stale'"; cmd.ExecuteNonQuery(); }
+        using (var c = e.Db.Open()) { using var cmd = c.CreateCommand(); cmd.CommandText = "UPDATE features SET chg=NULL; UPDATE features SET quick='stale'; UPDATE files SET quick='stale', chg=NULL"; cmd.ExecuteNonQuery(); }
         await Run(e, a, Index(e, path));
         Assert.Equal(2, a.Extracted);
         await Run(e, a, Index(e, path));
@@ -210,5 +211,47 @@ public sealed class RemainingFindingsTests
         Assert.Equal(1, res.Succeeded);
         var held = Assert.Single(e.Quarantine.GetItems(res.OpId)).QuarantinePath;
         Assert.Equal("somebody", File.ReadAllText(held + ":author"));
+    }
+
+    // ---------------- review: what the first scan after an update may keep, and what it must not throw away ----------------
+    private static void Fingerprint(TestEnv e, FileRecord f)          // what the exact pass stores
+    {
+        var (q, _) = Hasher.QuickHash(f.Path, f.Size, out long chg);
+        f.QuickHash = q; f.ChangeTime = chg; f.Sha256 = Hasher.Sha256Simple(f.Path);
+        e.Store.SaveHashes(new[] { f });
+    }
+
+    [Theory]
+    [InlineData("UPDATE features SET chg=NULL")]                              // analysed by 5.3.1, fingerprinted before the edit
+    [InlineData("UPDATE features SET chg=NULL; UPDATE files SET chg=NULL")]   // and by a version older than change times
+    public async Task A_stored_sha_of_an_edited_file_is_not_carried_over_by_the_update(string asOlderVersionsLeftIt)
+    {
+        using var e = new TestEnv();
+        var path = e.Write("p/big.jpg", new byte[1 << 20]);
+        var a = new ByteReader();
+        var f = Index(e, path); Fingerprint(e, f);
+        await Run(e, a, f);
+        using (var c = e.Db.Open()) { using var cmd = c.CreateCommand(); cmd.CommandText = asOlderVersionsLeftIt; cmd.ExecuteNonQuery(); }
+        var stamp = File.GetLastWriteTimeUtc(path);
+        Thread.Sleep(50);
+        using (var s = new FileStream(path, FileMode.Open, FileAccess.Write)) { s.Position = ByteReader.At; s.WriteByte(7); }
+        File.SetLastWriteTimeUtc(path, stamp);
+        await Run(e, a, Index(e, path));
+        Assert.Null(Index(e, path).Sha256);
+    }
+
+    [Fact]
+    public async Task A_sha_taken_a_moment_ago_survives_a_change_of_attributes()
+    {
+        using var e = new TestEnv();
+        var path = e.Write("p/small.jpg", new byte[1000]);
+        var a = new ByteReader { Offset = 10 };
+        await Run(e, a, Index(e, path));
+        Thread.Sleep(50);
+        File.SetAttributes(path, FileAttributes.Hidden);
+        var f = Index(e, path); Fingerprint(e, f);
+        await Run(e, a, f);
+        Assert.NotNull(f.Sha256);
+        File.SetAttributes(path, FileAttributes.Normal);
     }
 }

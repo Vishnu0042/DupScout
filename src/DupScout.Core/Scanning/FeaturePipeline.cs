@@ -26,25 +26,42 @@ public sealed class FeaturePipeline(Store store, ILog log, ToolLocator tools)
         bool Valid(FileRecord f)
         {
             ct.ThrowIfCancellationRequested();
+            control.WaitIfPaused(ct);
             if (!stamps.TryGetValue(f.Id, out var s) || s.Version != a.Version || s.Size != f.Size || s.MtimeTicks != f.ModifiedUtc.Ticks || s.Quick == null) return false;
             long now = Hasher.ChangeTime(f.Path);
-            if (s.ChangeTime != 0 && now != 0)
+            // The change time moved since the analysis, or (analysed by an older version) since the fingerprint was taken: the content may be another.
+            long before = s.ChangeTime != 0 ? s.ChangeTime : f.ChangeTime;
+            if (now != 0 && before != 0 && now != before)
             {
-                if (now == s.ChangeTime) return true;
                 edited.Add(f.Id);
-                f.QuickHash = null; f.Sha256 = null;    // taken again from the file as it is now
+                if (f.ChangeTime != now) { f.QuickHash = null; f.Sha256 = null; }     // taken again; unless this run has just taken them from the file as it is now
                 return false;
             }
-            // no change time to go by (FAT, exFAT, or analysed by an older version): the file itself is asked, never the remembered fingerprint
+            if (now != 0 && s.ChangeTime == now) return true;
+            // analysed by an older version, and the fingerprint is proven current: nothing needs reading
+            if (now != 0 && f.ChangeTime == now && f.QuickHash != null)
+            {
+                if (s.Quick != f.QuickHash) { edited.Add(f.Id); return false; }
+                Proven(f.Id, now);
+                return true;
+            }
+            // no change time to go by (FAT, exFAT, or an old index): the file itself is asked, never the remembered fingerprint
             var known = (f.QuickHash, f.ChangeTime);
             f.QuickHash = null;
             try { EnsureQuick(f, dirtyQuick); }
             catch (OperationCanceledException) { throw; }
             catch { (f.QuickHash, f.ChangeTime) = known; return false; }
-            if (known.QuickHash != f.QuickHash) f.Sha256 = null;
+            // a stored SHA-256 must not be stamped with a change time it was not taken at
+            if (known.QuickHash != f.QuickHash || (now != 0 && known.ChangeTime != now)) f.Sha256 = null;
             if (s.Quick != f.QuickHash) { edited.Add(f.Id); return false; }
-            if (now != 0) checkedAt.Add((f.Id, now));
+            if (now != 0) Proven(f.Id, now);
             return true;
+        }
+        void Proven(long id, long at)
+        {
+            checkedAt.Add((id, at));
+            if (checkedAt.Count < 256) return;
+            store.SetFeatureChangeTimes(a.Kind, checkedAt); checkedAt.Clear();     // saved as it goes: a stopped scan does not check them all again
         }
         var toExtract = files.Where(f => !Valid(f)).ToList();
         store.SetFeatureChangeTimes(a.Kind, checkedAt);

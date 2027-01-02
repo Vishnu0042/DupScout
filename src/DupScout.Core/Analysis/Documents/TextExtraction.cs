@@ -38,7 +38,7 @@ internal sealed class TextSink
     public TimeSpan TimeLeft => Limit - _clock.Elapsed;
 
     /// <summary>A sink of its own with the same limits, for a parse that runs on another thread and may be given up on.</summary>
-    public TextSink Detached() => new(_ct, _max, _breaks) { Limit = TimeLeft > TimeSpan.Zero ? TimeLeft : TimeSpan.Zero };
+    public TextSink Detached() => new(_ct, _max, _breaks) { Limit = Limit };     // its clock starts now: waiting for a parser thread is not the file's fault
 
     /// <summary>Takes over what a detached sink that has finished collected.</summary>
     public void Take(TextSink finished)
@@ -69,7 +69,7 @@ internal sealed class TextSink
     public override string ToString() => _sb.ToString();
 }
 
-/// <summary>Not a fault of this file: earlier files still occupy the parser threads, so it was not read and must be tried again later.</summary>
+/// <summary>Not a fault of this file: other files occupy the parser threads, so it was not read and must be tried again later.</summary>
 internal sealed class ParserBusyException() : TimeoutException("earlier documents are still being parsed");
 
 internal interface ITextExtractor
