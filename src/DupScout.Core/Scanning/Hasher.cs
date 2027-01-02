@@ -111,6 +111,18 @@ public static class Hasher
     public static long ChangeTime(SafeFileHandle h) =>
         GetFileInformationByHandleEx(h, 0 /* FileBasicInfo */, out var b, Marshal.SizeOf<FileBasicInfo>()) ? b.ChangeTime : 0;
 
+    /// <summary>Change time by path, 0 when unavailable. Asks for the file's attributes only, so nothing is read (and an online-only file is not downloaded).</summary>
+    public static long ChangeTime(string path)
+    {
+        path = path.Replace('/', '\\');       // the long-path form takes no forward slashes
+        var full = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path : path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..] : @"\\?\" + path;
+        using var h = CreateFileW(full, 0x80 /* FILE_READ_ATTRIBUTES */, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3 /* open existing */, 0, IntPtr.Zero);
+        return h.IsInvalid ? 0 : ChangeTime(h);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string name, uint access, FileShare share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
     public static FileIdentity GetIdentity(SafeFileHandle h) =>
         GetFileInformationByHandle(h, out var i)
             ? new FileIdentity(i.VolumeSerialNumber, ((ulong)i.FileIndexHigh << 32) | i.FileIndexLow)

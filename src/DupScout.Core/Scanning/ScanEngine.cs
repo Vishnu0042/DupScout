@@ -283,9 +283,9 @@ public sealed class ScanEngine
                 try
                 {
                     var (q, id) = Hasher.QuickHash(f.Path, f.Size, out long chg);
-                    // content changed under identical size+mtime: cached hash is untrusted. 5.2: also when the NTFS change time moved (an edit outside the
-                    // fingerprint windows with the modified time put back); a file system without change times (0) keeps the old rule
-                    if (f.QuickHash != q || (f.ChangeTime != 0 && chg != 0 && chg != f.ChangeTime)) f.Sha256 = null;
+                    // a stored SHA-256 is only reused when the NTFS change time proves the file untouched since it was computed. An edit outside the fingerprint windows
+                    // with the modified time put back moves that time; where there is none (FAT, exFAT) nothing proves it, so the file is hashed again
+                    if (f.QuickHash != q || chg == 0 || chg != f.ChangeTime) f.Sha256 = null;
                     f.QuickHash = q; f.VolumeSerial = id.VolumeSerial; f.FileIndex = id.FileIndex; f.ChangeTime = chg;
                 }
                 catch (OperationCanceledException) { throw; }

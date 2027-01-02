@@ -1,4 +1,8 @@
+using DupScout.Core.Analysis;
+using DupScout.Core.Infrastructure;
+using DupScout.Core.Models;
 using DupScout.Core.Quarantine;
+using DupScout.Core.Scanning;
 using DupScout.Tests.Engine;
 using Xunit;
 
@@ -65,5 +69,69 @@ public sealed class RemainingFindingsTests
         var held = Assert.Single(e.Quarantine.GetItems(res.OpId)).QuarantinePath;
         Assert.True((File.GetAttributes(held) & FileAttributes.ReadOnly) != 0);
         File.SetAttributes(held, FileAttributes.Normal);
+    }
+
+    // ---------------- F86 / F53: cached results of a file that was edited with its time and size put back ----------------
+    private sealed class ByteReader : IContentAnalyzer
+    {
+        public const int At = 100_000;      // outside the parts the quick fingerprint samples
+        public int Extracted;
+        public string Kind => "image";
+        public int Version => 1;
+        public FileCategory Category => FileCategory.Image;
+        public bool Supports(string ext) => true;
+        public FeatureResult? Extract(AnalysisInput input, CancellationToken ct) { Extracted++; return new FeatureResult(new[] { File.ReadAllBytes(input.File.Path)[At] }, null!); }
+        public IReadOnlyList<SimilarPair> Match(IReadOnlyList<FeatureItem> items, MatchContext ctx, CancellationToken ct) => Array.Empty<SimilarPair>();
+    }
+
+    private static FileRecord Index(TestEnv e, string path)
+    {
+        var fi = new FileInfo(path);
+        var f = new FileRecord { Path = path, Size = fi.Length, Extension = fi.Extension, ModifiedUtc = fi.LastWriteTimeUtc, CreatedUtc = fi.CreationTimeUtc, Category = FileCategory.Image };
+        e.Store.UpsertFiles(new[] { f }, 0, touchScan: false);
+        return f;
+    }
+
+    private static async Task<byte> Run(TestEnv e, ByteReader a, FileRecord f)
+    {
+        var pipeline = new FeaturePipeline(e.Store, NullLog.Instance, new ToolLocator());
+        using var gate = new SemaphoreSlim(1);
+        await pipeline.EnsureAsync(a, new[] { f }, e.Options().Performance.Resolve(), gate, new ScanControl(), default);
+        using var c = e.Db.Open(); using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT data FROM features WHERE file_id=" + f.Id;
+        return ((byte[])cmd.ExecuteScalar()!)[0];
+    }
+
+    [Fact]
+    public async Task A_file_edited_in_place_with_its_time_put_back_is_analysed_again()
+    {
+        using var e = new TestEnv();
+        var path = e.Write("p/big.jpg", new byte[1 << 20]);
+        var a = new ByteReader();
+        Assert.Equal(0, await Run(e, a, Index(e, path)));
+        Assert.Equal(0, await Run(e, a, Index(e, path)));
+        Assert.Equal(1, a.Extracted);                                   // unchanged: the cached result is used
+
+        var stamp = File.GetLastWriteTimeUtc(path);
+        Thread.Sleep(50);
+        using (var s = new FileStream(path, FileMode.Open, FileAccess.Write)) { s.Position = ByteReader.At; s.WriteByte(7); }
+        File.SetLastWriteTimeUtc(path, stamp);
+        Assert.Equal(7, await Run(e, a, Index(e, path)));
+    }
+
+    [Fact]
+    public async Task A_cached_result_from_an_older_version_is_checked_against_the_file_once()
+    {
+        using var e = new TestEnv();
+        var path = e.Write("p/small.jpg", new byte[150_000]);
+        var a = new ByteReader();
+        var f = Index(e, path);
+        await Run(e, a, f);
+        // what 5.3.1 left behind: a row without a change time, and a fingerprint in the file row that no longer matches the disk
+        using (var c = e.Db.Open()) { using var cmd = c.CreateCommand(); cmd.CommandText = "UPDATE features SET chg=NULL; UPDATE features SET quick='stale'; UPDATE files SET quick='stale'"; cmd.ExecuteNonQuery(); }
+        await Run(e, a, Index(e, path));
+        Assert.Equal(2, a.Extracted);
+        await Run(e, a, Index(e, path));
+        Assert.Equal(2, a.Extracted);
     }
 }

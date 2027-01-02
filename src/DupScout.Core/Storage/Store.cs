@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 
 namespace DupScout.Core.Storage;
 
-public sealed record FeatureStamp(int Version, long Size, long MtimeTicks, string? Quick);
+public sealed record FeatureStamp(int Version, long Size, long MtimeTicks, string? Quick, long ChangeTime);
 public enum GroupSort { Reclaimable, MemberCount, Name, MaxSize, Score }
 
 public sealed class GroupQuery
@@ -275,12 +275,45 @@ RETURNING id, quick, sha256, vol, fidx, width, height, dur_ms, format, info, chg
     {
         using var c = OpenRead();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT file_id,version,size,mtime,quick FROM features WHERE +kind=@k";
+        cmd.CommandText = "SELECT file_id,version,size,mtime,quick,chg FROM features WHERE +kind=@k";
         cmd.Parameters.AddWithValue("@k", kind);
         using var r = cmd.ExecuteReader();
         var d = new Dictionary<long, FeatureStamp>();
-        while (r.Read()) d[r.GetInt64(0)] = new FeatureStamp(r.GetInt32(1), r.GetInt64(2), r.GetInt64(3), r.IsDBNull(4) ? null : r.GetString(4));
+        while (r.Read()) d[r.GetInt64(0)] = new FeatureStamp(r.GetInt32(1), r.GetInt64(2), r.GetInt64(3), r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? 0 : r.GetInt64(5));
         return d;
+    }
+
+    /// <summary>Records the NTFS change time the analysed content had, so a later edit is noticed even when size and modified time are put back.</summary>
+    public void SetFeatureChangeTimes(string kind, IReadOnlyList<(long FileId, long ChangeTime)> rows)
+    {
+        if (rows.Count == 0) return;
+        lock (_wLock)
+        {
+            using var tx = _w.BeginTransaction();
+            using var c = _w.CreateCommand();
+            c.Transaction = tx;
+            c.CommandText = "UPDATE features SET chg=@g WHERE file_id=@f AND kind=@k";
+            var g = c.Parameters.Add("@g", SqliteType.Integer); var f = c.Parameters.Add("@f", SqliteType.Integer);
+            c.Parameters.AddWithValue("@k", kind);
+            foreach (var x in rows) { f.Value = x.FileId; g.Value = x.ChangeTime; c.ExecuteNonQuery(); }
+            tx.Commit();
+        }
+    }
+
+    /// <summary>Drops the remembered comparison results of files whose content changed: size, time and the quick fingerprint can all be unchanged, so their own check would not notice.</summary>
+    public void ForgetPairVerdicts(IReadOnlyList<long> fileIds)
+    {
+        if (fileIds.Count == 0) return;
+        lock (_wLock)
+        {
+            using var tx = _w.BeginTransaction();
+            using var c = _w.CreateCommand();
+            c.Transaction = tx;
+            c.CommandText = "DELETE FROM pair_verdicts WHERE a=@f OR b=@f";
+            var f = c.Parameters.Add("@f", SqliteType.Integer);
+            foreach (var id in fileIds) { f.Value = id; c.ExecuteNonQuery(); }
+            tx.Commit();
+        }
     }
 
     public void PutFeatures(IEnumerable<(long FileId, string Kind, int Version, long Size, long MtimeTicks, string? Quick, byte[] Data, FileMeta? Meta)> rows)

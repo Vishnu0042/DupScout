@@ -208,7 +208,7 @@ public sealed class ReferenceSearchService
                 try
                 {
                     var (q, id) = Hasher.QuickHash(f.Path, f.Size, out long chg);
-                    if (f.QuickHash != q || (f.ChangeTime != 0 && chg != 0 && chg != f.ChangeTime)) f.Sha256 = null;   // cached hash no longer trustworthy (5.2: also when the NTFS change time moved)
+                    if (f.QuickHash != q || chg == 0 || chg != f.ChangeTime) f.Sha256 = null;   // a stored SHA-256 is only reused when the NTFS change time proves the file untouched
                     f.QuickHash = q; f.VolumeSerial = id.VolumeSerial; f.FileIndex = id.FileIndex; f.ChangeTime = chg;
                     if (q == reference.QuickHash)
                     {

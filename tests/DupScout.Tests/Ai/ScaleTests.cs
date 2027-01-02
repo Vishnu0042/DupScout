@@ -259,7 +259,7 @@ public class ScaleTests : IDisposable
 
     List<FileRecord> Files(int n)
     {
-        var l = Enumerable.Range(0, n).Select(i => new FileRecord { Path = $@"C:\probe\{i}.jpg", Size = 10 + i, Extension = ".jpg", Category = FileCategory.Image, ModifiedUtc = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc), CreatedUtc = DateTime.UtcNow, QuickHash = "q" + i }).ToList();
+        var l = Enumerable.Range(0, n).Select(i => new FileRecord { Path = _e.Write($"probe/{i}.jpg", new byte[10 + i], new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc)), Size = 10 + i, Extension = ".jpg", Category = FileCategory.Image, ModifiedUtc = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc), CreatedUtc = DateTime.UtcNow, QuickHash = "q" + i }).ToList();
         _e.Store.UpsertFiles(l, 0, touchScan: false); foreach (var f in l) f.QuickHash = "q" + f.Id; _e.Store.SaveHashes(l); return l;
     }
 

@@ -10,7 +10,7 @@ public sealed record FeatureRunStats(int Total, int CacheHits, int Extracted, in
 
 /// <summary>
 /// Ensures SQLite holds valid features of one analyzer kind for the given files: validates cached rows
-/// (size + mtime + analyzer version + quick hash), extracts only what is missing/stale with bounded parallelism and a soft
+/// (size + mtime + analyzer version + NTFS change time; where there is no change time, the quick hash), extracts only what is missing/stale with bounded parallelism and a soft
 /// memory budget, and persists in batches. Shared by the library scan and the reference search.
 /// </summary>
 public sealed class FeaturePipeline(Store store, ILog log, ToolLocator tools)
@@ -21,15 +21,34 @@ public sealed class FeaturePipeline(Store store, ILog log, ToolLocator tools)
     {
         var dirtyQuick = new ConcurrentBag<FileRecord>();
         var stamps = store.LoadFeatureStamps(a.Kind);
+        var checkedAt = new List<(long, long)>();       // cached results proven current against the disk just now
+        var edited = new List<long>();                  // analysed before, and the file is not what it was then
         bool Valid(FileRecord f)
         {
+            ct.ThrowIfCancellationRequested();
             if (!stamps.TryGetValue(f.Id, out var s) || s.Version != a.Version || s.Size != f.Size || s.MtimeTicks != f.ModifiedUtc.Ticks || s.Quick == null) return false;
+            long now = Hasher.ChangeTime(f.Path);
+            if (s.ChangeTime != 0 && now != 0)
+            {
+                if (now == s.ChangeTime) return true;
+                edited.Add(f.Id);
+                f.QuickHash = null; f.Sha256 = null;    // taken again from the file as it is now
+                return false;
+            }
+            // no change time to go by (FAT, exFAT, or analysed by an older version): the file itself is asked, never the remembered fingerprint
+            var known = (f.QuickHash, f.ChangeTime);
+            f.QuickHash = null;
             try { EnsureQuick(f, dirtyQuick); }
             catch (OperationCanceledException) { throw; }
-            catch { return false; }
-            return s.Quick == f.QuickHash;
+            catch { (f.QuickHash, f.ChangeTime) = known; return false; }
+            if (known.QuickHash != f.QuickHash) f.Sha256 = null;
+            if (s.Quick != f.QuickHash) { edited.Add(f.Id); return false; }
+            if (now != 0) checkedAt.Add((f.Id, now));
+            return true;
         }
         var toExtract = files.Where(f => !Valid(f)).ToList();
+        store.SetFeatureChangeTimes(a.Kind, checkedAt);
+        store.ForgetPairVerdicts(edited);
         int hits = files.Count - toExtract.Count, extracted = 0, failed = 0;
         onPlan?.Invoke(toExtract.Count, files.Count);
 
@@ -41,11 +60,14 @@ public sealed class FeaturePipeline(Store store, ILog log, ToolLocator tools)
         long baseline = GC.GetTotalMemory(false), budget = (long)limits.MemoryLimitMb * 1048576;
         bool canMark = a.Category is not (FileCategory.Video or FileCategory.Audio) || tools.HasFfmpeg;   // no "tried and failed" marker when ffmpeg is simply absent
         var pending = new ConcurrentQueue<(long, string, int, long, long, string?, byte[], FileMeta?)>();
+        var changeTimes = new ConcurrentDictionary<long, long>();     // as read before the analysis: an edit during it is noticed next time
         void Flush()
         {
             var rows = new List<(long, string, int, long, long, string?, byte[], FileMeta?)>();
             while (pending.TryDequeue(out var r)) rows.Add(r);
-            if (rows.Count > 0) store.PutFeatures(rows);
+            if (rows.Count == 0) return;
+            store.PutFeatures(rows);
+            store.SetFeatureChangeTimes(a.Kind, rows.Where(r => changeTimes.ContainsKey(r.Item1)).Select(r => (r.Item1, changeTimes[r.Item1])).ToList());
         }
 
         void Work(FileRecord f, CancellationToken t)
@@ -57,6 +79,7 @@ public sealed class FeaturePipeline(Store store, ILog log, ToolLocator tools)
             {
                 if (readGate != null) { readGate.Wait(t); try { EnsureQuick(f, dirtyQuick); } finally { readGate.Release(); } }
                 else EnsureQuick(f, dirtyQuick);
+                if (Hasher.ChangeTime(f.Path) is var at && at != 0) changeTimes[f.Id] = at;
                 fr = a.Extract(new AnalysisInput { File = f, Tools = tools, Log = log, Limits = limits, ExternalProcessGate = externalGate, FileReadGate = readGate }, t);
             }
             catch (OperationCanceledException) { throw; }

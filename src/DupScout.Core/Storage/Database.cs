@@ -111,12 +111,18 @@ public sealed class Database
     /// </summary>
     /// <summary>
     /// Columns added after schema 5 without a version change (an older DupScout ignores them; its upsert leaves them alone or, after a size / time change, the next newer scan simply re-reads).
-    /// files.chg (5.2): NTFS change time of the file when its fingerprint was taken. Another window may add it at the same moment: "duplicate column" is success.
+    /// files.chg (5.2), features.chg (5.3.2): NTFS change time of the file when its fingerprint or its analysis was taken. Another window may add it at the same moment: "duplicate column" is success.
     /// </summary>
     private static void EnsureColumns(SqliteConnection c)
     {
-        if (HasColumn(c, "files", "chg", null)) return;
-        try { Exec(c, "ALTER TABLE files ADD COLUMN chg INTEGER"); }
+        AddColumn(c, "files", "chg");
+        AddColumn(c, "features", "chg");        // 5.3.2: the change time the analysed content had
+    }
+
+    private static void AddColumn(SqliteConnection c, string table, string column)
+    {
+        if (HasColumn(c, table, column, null)) return;
+        try { Exec(c, $"ALTER TABLE {table} ADD COLUMN {column} INTEGER"); }
         catch (SqliteException ex) when (ex.Message.Contains("duplicate column", StringComparison.OrdinalIgnoreCase)) { }
     }
 
